@@ -1,17 +1,21 @@
-from server.database import get_connection,init_db
-from pydantic import BaseModel
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal
+from pydantic import BaseModel
+from server.database import get_connection
 
-allowed_event = Literal["app_start", 
-                "app_stop", 
-                "domain_query", 
-                "blocked_app", 
-                "blocked_domain", 
-                "quota_warning", 
-                "locked", 
-                "unlock_request", 
-                "override_granted"]
+VN_TZ = timezone(timedelta(hours=7))
+
+allowed_event = Literal[
+    "app_start",
+    "app_stop",
+    "domain_query",
+    "blocked_app",
+    "blocked_domain",
+    "quota_warning",
+    "locked",
+    "unlock_request",
+    "override_granted",
+]
 
 class Event(BaseModel):
     ts: datetime # thời gian xảy ra event
@@ -22,7 +26,13 @@ class Event(BaseModel):
     duration_sec: int # thời lượng sự kiện
     policy_id: str # chính sách đang áp dụng tại thời điểm sự kiện diễn ra
 
+def to_vn_time(dt: datetime):
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=VN_TZ)
+    return dt.astimezone(VN_TZ)
+
 def save_event_log(event: Event):
+    ts_vn = to_vn_time(event.ts).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -30,20 +40,50 @@ def save_event_log(event: Event):
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                event.ts.isoformat(),
+                ts_vn,
                 event.device_id,
                 event.child_id,
                 event.type,
                 event.subject,
                 event.duration_sec,
-                event.policy_id
-            )
+                event.policy_id,
+            ),
         )
         conn.commit()
 
+def increment_daily_stat(
+    event: Event,
+    stat_type: str,
+    count_inc: int = 1,
+    duration_inc: int = 0,
+):
+    stat_date = to_vn_time(event.ts).date().isoformat()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO daily_stats (
+                stat_date, device_id, child_id, event_type, subject, count, duration_sec
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(stat_date, device_id, event_type, subject) DO UPDATE SET
+                count = daily_stats.count + excluded.count,
+                duration_sec = daily_stats.duration_sec + excluded.duration_sec
+            """,
+            (
+                stat_date,
+                event.device_id,
+                event.child_id,
+                stat_type,
+                event.subject,
+                count_inc,
+                duration_inc,
+            ),
+        )
+        conn.commit()
 
 def process_app_start(event: Event):
     save_event_log(event)
+    started_vn = to_vn_time(event.ts).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -51,7 +91,6 @@ def process_app_start(event: Event):
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(device_id, subject) DO UPDATE SET
                 child_id = excluded.child_id,
-                subject = excluded.subject,
                 started_at = excluded.started_at,
                 policy_id = excluded.policy_id
             """,
@@ -59,80 +98,63 @@ def process_app_start(event: Event):
                 event.device_id,
                 event.child_id,
                 event.subject,
-                event.ts.isoformat(),
-                event.policy_id
-            )
+                started_vn,
+                event.policy_id,
+            ),
         )
         conn.commit()
+    increment_daily_stat(event, "app_start", count_inc=1, duration_inc=0)
 
 def process_app_stop(event: Event):
-    save_event_log(event)
+    elapsed_sec = max(0, event.duration_sec)
     with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT started_at FROM active_sessions
+            WHERE device_id = ? AND subject = ?
+            """,
+            (event.device_id, event.subject),
+        ).fetchone()
+        if row and elapsed_sec == 0:
+            started_dt = datetime.fromisoformat(row["started_at"])
+            stop_dt = to_vn_time(event.ts)
+            elapsed_sec = max(0, int((stop_dt - started_dt).total_seconds()))
+
         conn.execute(
             """
-            DELETE FROM active_sessions 
+            DELETE FROM active_sessions
             WHERE device_id = ? AND subject = ?
             """,
             (
                 event.device_id,
                 event.subject,
-            )
+            ),
         )
         conn.commit()
+
+    event_with_dur = event.model_copy(update={"duration_sec": elapsed_sec})
+    save_event_log(event_with_dur)
+    increment_daily_stat(event_with_dur, "app_stop", count_inc=1, duration_inc=elapsed_sec)
 
 def process_domain_query(event: Event):
     save_event_log(event)
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
 def process_blocked_app(event: Event):
     save_event_log(event)
-    stat_date = event.ts.date().isoformat()
-    with get_connection() as conn:
-        # tăng bộ đếm lần mở app bị chặn
-        conn.execute(
-            """
-            INSERT INTO daily_stats (stat_date, device_id, child_id, event_type, subject, count)
-            VALUES (?, ?, ?, ?, ?, 1)
-            ON CONFLICT(stat_date, device_id, event_type, subject) DO UPDATE SET
-                count = daily_stats.count + 1
-            """,
-            (
-                stat_date,
-                event.device_id,
-                event.child_id,
-                event.type,
-                event.subject,
-            ),
-        )
-        conn.commit()
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
 def process_blocked_domain(event: Event):
     save_event_log(event)
-    stat_date = event.ts.date().isoformat()
-    with get_connection() as conn:
-        conn.execute(
-            """
-            INSERT INTO daily_stats (stat_date, device_id, child_id, event_type, subject, count)
-            VALUES (?, ?, ?, ?, ?, 1)
-            ON CONFLICT(stat_date, device_id, event_type, subject) DO UPDATE SET
-                count = daily_stats.count + 1
-            """,
-            (
-                stat_date,
-                event.device_id,
-                event.child_id,
-                event.type,
-                event.subject,
-            ),
-        )
-        conn.commit()
-    # tăng bộ đếm lần mở domain bị chặn
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
 def process_quota_warning(event: Event):
     save_event_log(event)
-    # Tùy chọn: cập nhật cờ cảnh báo quota để tránh báo lặp hoặc gửi thông báo cho phụ huynh
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
 def process_locked(event: Event):
     save_event_log(event)
+    updated_vn = to_vn_time(event.ts).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -150,13 +172,15 @@ def process_locked(event: Event):
                 event.child_id,
                 event.subject,
                 event.policy_id,
-                event.ts.isoformat(),
+                updated_vn,
             ),
         )
         conn.commit()
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
 def process_unlock_request(event: Event):
     save_event_log(event)
+    requested_vn = to_vn_time(event.ts).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -168,13 +192,15 @@ def process_unlock_request(event: Event):
                 event.child_id,
                 event.subject,
                 event.policy_id,
-                event.ts.isoformat(),
+                requested_vn,
             ),
         )
         conn.commit()
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
 def process_override_granted(event: Event):
     save_event_log(event)
+    updated_vn = to_vn_time(event.ts).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -192,11 +218,12 @@ def process_override_granted(event: Event):
                 event.child_id,
                 event.subject,
                 event.policy_id,
-                event.ts.isoformat(),
+                updated_vn,
             ),
         )
         conn.commit()
-    
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
+
 def process_event(event: Event):
     if event.type == "app_start":
         process_app_start(event)

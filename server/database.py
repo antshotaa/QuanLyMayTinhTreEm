@@ -26,11 +26,12 @@ def init_db():
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS active_sessions (
-                device_id TEXT NOT NULL PRIMARY KEY,
+                device_id TEXT NOT NULL,
                 child_id TEXT NOT NULL,
-                subject TEXT NOT NULL PRIMARY KEY,
+                subject TEXT NOT NULL,
                 started_at TEXT NOT NULL,
-                policy_id TEXT NOT NULL
+                policy_id TEXT NOT NULL,
+                PRIMARY KEY (device_id, subject)
             )
             """
         )
@@ -43,6 +44,7 @@ def init_db():
                 event_type TEXT NOT NULL,
                 subject TEXT NOT NULL,
                 count INTEGER NOT NULL DEFAULT 0,
+                duration_sec INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (stat_date, device_id, event_type, subject)
             )
             """
