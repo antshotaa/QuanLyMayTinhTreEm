@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from server.events import Event, process_event
 from server.database import get_connection, init_db
 from server.auth import login, LoginRequest, register
+from server.enroll import EnrollRequest, EnrollResponse, enroll
 import secrets
 
 
@@ -59,3 +60,16 @@ async def register_user(request: LoginRequest) -> RegisterResponse:
             detail="Username already exists",
         )
     return RegisterResponse()
+
+@router.post(
+    "/enroll",
+    response_model=EnrollResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def enroll_device(request: EnrollRequest) -> EnrollResponse:
+    if not enroll(request):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Device already enrolled",
+        )
+    return EnrollResponse(request.device_id) 

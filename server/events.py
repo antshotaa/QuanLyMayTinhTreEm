@@ -57,7 +57,7 @@ def increment_daily_stat(
     count_inc: int = 1,
     duration_inc: int = 0,
 ):
-    stat_date = to_vn_time(event.ts).date().isoformat()
+    stat_date = to_vn_time(event.ts).date().isoformat() # có định dạng ngày là YYYY/MM/DD
     with get_connection() as conn:
         conn.execute(
             """
