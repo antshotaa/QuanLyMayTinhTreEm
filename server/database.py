@@ -83,4 +83,15 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS policies (
+                device_id TEXT PRIMARY KEY,
+                daily_limit_minutes INTEGER NOT NULL DEFAULT 120,
+                blocked_apps TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+                
         conn.commit()

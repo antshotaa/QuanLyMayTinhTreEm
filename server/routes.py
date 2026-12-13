@@ -4,6 +4,7 @@ from server.events import Event, process_event
 from server.database import get_connection, init_db
 from server.auth import login, LoginRequest, register
 from server.enroll import EnrollRequest, EnrollResponse, enroll
+from server.policy import PolicyResponse, PolicyPayload, update_policy, get_policy
 import secrets
 
 
@@ -73,3 +74,17 @@ async def enroll_device(request: EnrollRequest) -> EnrollResponse:
             detail="Device already enrolled",
         )
     return EnrollResponse(request.device_id) 
+
+@router.put("/policy/{device_id}",response_model=PolicyResponse)
+async def update_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
+    return update_policy
+
+@router.get("/policy/{device_id}", response_model=PolicyResponse)
+async def read_policy(device_id: str) -> PolicyResponse:
+    policy = get_policy(device_id)
+    if policy is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Policy not found for device",
+        )
+    return policy
