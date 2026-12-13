@@ -1,7 +1,10 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, status, HTTPException
 from pydantic import BaseModel
 from server.events import Event, process_event
 from server.database import get_connection, init_db
+from server.auth import login, LoginRequest, register
+import secrets
+
 
 router = APIRouter()
 class EventBatchResponse(BaseModel):
@@ -27,6 +30,32 @@ async def get_daily_stats(device_id: str, stat_date: str):
         ).fetchall()
     return [dict(r) for r in rows]
 
-@router.post("/auth")
-async def authentication():
-    ...
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+@router.post("/auth", response_model=AuthResponse)
+async def authentication(request: LoginRequest) -> AuthResponse:
+    if not login(request):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+        )
+    token = secrets.token_urlsafe(32)
+    return AuthResponse(access_token=token)
+
+class RegisterResponse(BaseModel):
+    status: str = "created"
+
+@router.post(
+    "/auth/register",
+    response_model=RegisterResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def register_user(request: LoginRequest) -> RegisterResponse:
+    if not register(request):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username already exists",
+        )
+    return RegisterResponse()
