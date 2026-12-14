@@ -16,7 +16,7 @@ class EventBatchResponse(BaseModel):
 def check_device_owner(device_id: str, user_id: int):
     with get_connection() as conn:
         row = conn.execute("""
-            SELECT d.device_id
+            SELECT d.child_id
             FROM devices d
             JOIN children c ON d.child_id = c.child_id
             WHERE d.device_id = ?

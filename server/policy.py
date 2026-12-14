@@ -41,7 +41,7 @@ def save_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
 def get_policy(device_id: str) -> PolicyResponse | None:
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM policies WHERE device_id = ?",
+            "SELECT * FROM policy WHERE device_id = ?",
             (device_id,),
         ).fetchone()
     if row is None:

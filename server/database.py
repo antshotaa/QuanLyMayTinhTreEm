@@ -89,6 +89,7 @@ def init_db():
                 device_id TEXT PRIMARY KEY,
                 daily_limit_minutes INTEGER NOT NULL DEFAULT 120,
                 blocked_apps TEXT NOT NULL DEFAULT '[]',
+                policy_id TEXT NOT NULL DEFAULT 'default',
                 updated_at TEXT NOT NULL
             )
             """
@@ -99,7 +100,10 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
                 token_hash TEXT NOT NULL UNIQUE,
-                expires_at TEXT NOT NULL
+                token_type TEXT NOT NULL DEFAULT 'parent_access',
+                device_id TEXT,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT
             )
             """
         )
@@ -118,7 +122,19 @@ def init_db():
             CREATE TABLE IF NOT EXISTS devices (
                 device_id TEXT PRIMARY KEY,
                 child_id TEXT NOT NULL,
+                device_fingerprint TEXT NOT NULL UNIQUE,
                 FOREIGN KEY (child_id) REFERENCES children(child_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pairing_codes (
+                code TEXT PRIMARY KEY,
+                parent_id INTEGER NOT NULL,
+                child_id TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used INTEGER DEFAULT 0
             )
             """
         )
