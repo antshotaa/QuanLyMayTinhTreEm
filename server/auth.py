@@ -4,6 +4,10 @@ import hmac
 import os
 from server.database import get_connection
 import sqlite3
+import secrets
+from datetime import datetime, timedelta, timezone
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 class LoginRequest(BaseModel):
     username: str
@@ -30,11 +34,14 @@ def login(request: LoginRequest):
                 request.username,
             )
         ).fetchone()
+
     if out is None:
-        return False
+        return None
+    
     hashed_pass = out["password"]
     if verify_password(request.password,hashed_pass):
-        return True
+        return out["id"]
+    
     return False
 
 def register(data: LoginRequest):
@@ -51,3 +58,58 @@ def register(data: LoginRequest):
         return True
     except sqlite3.IntegrityError:
         return False
+
+def create_token(user_id: int):
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO auth_tokens (user_id, token_hash, expires_at)
+            VALUES (?, ?, ?)
+            """,
+            (user_id, token_hash, expires_at)
+        )
+
+    return token
+
+
+def verify_token(token: str):
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM auth_tokens
+            WHERE token_hash = ?
+            """,
+            (token_hash,)
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    expires_at = datetime.fromisoformat(row["expires_at"])
+
+    if datetime.now(timezone.utc) >= expires_at:
+        return None
+
+    return row["user_id"]
+
+bearer = HTTPBearer(auto_error=False)
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer)
+):
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Missing token")
+
+    user_id = verify_token(credentials.credentials)
+
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    return user_id

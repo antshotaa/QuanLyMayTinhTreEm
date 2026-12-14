@@ -17,7 +17,7 @@ def enroll(request: EnrollRequest):
         with get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO devices_state (device_id, is_locked, updated_at)
+                INSERT INTO device_state (device_id, is_locked, updated_at)
                 VALUES (?, ?, ?)
                 """,
                 (request.device_id, 0, enrolled_at_time),

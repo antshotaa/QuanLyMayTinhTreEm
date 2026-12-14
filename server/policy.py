@@ -12,7 +12,7 @@ class PolicyResponse(PolicyPayload):
     device_id: str
     updated_at: str
 
-def update_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
+def save_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
     updated_at_time = datetime.now(timezone.utc).isoformat()
     blocked_apps_json = json.dumps(policy.blocked_apps) # dump thành string vì hiện tại blocked_apps là list string
     with get_connection() as conn:
@@ -32,10 +32,10 @@ def update_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
             )
         )
     return PolicyResponse(
-        device_id,
-        policy.daily_limit_minutes,
-        policy.blocked_apps,
-        updated_at_time,
+        device_id=device_id,
+        daily_limit_minutes=policy.daily_limit_minutes,
+        blocked_apps=policy.blocked_apps,
+        updated_at=updated_at_time,
     )
 
 def get_policy(device_id: str) -> PolicyResponse | None:

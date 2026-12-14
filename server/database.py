@@ -14,7 +14,7 @@ def init_db():
             """
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL,
+                username TEXT NOT NULL UNIQUE,
                 password TEXT NOT NULL
             )
             """
@@ -85,7 +85,7 @@ def init_db():
         )
         conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS policies (
+            CREATE TABLE IF NOT EXISTS policy (
                 device_id TEXT PRIMARY KEY,
                 daily_limit_minutes INTEGER NOT NULL DEFAULT 120,
                 blocked_apps TEXT NOT NULL DEFAULT '[]',
@@ -93,5 +93,33 @@ def init_db():
             )
             """
         )
-                
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS children (
+                child_id TEXT PRIMARY KEY,
+                parent_id INTEGER NOT NULL,
+                FOREIGN KEY (parent_id) REFERENCES users(id)
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS devices (
+                device_id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL,
+                FOREIGN KEY (child_id) REFERENCES children(child_id)
+            )
+            """
+        )
         conn.commit()

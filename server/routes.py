@@ -1,10 +1,10 @@
-from fastapi import APIRouter, status, HTTPException
+from fastapi import APIRouter, status, HTTPException, Depends
 from pydantic import BaseModel
 from server.events import Event, process_event
 from server.database import get_connection, init_db
-from server.auth import login, LoginRequest, register
+from server.auth import login, LoginRequest, register, create_token, get_current_user
 from server.enroll import EnrollRequest, EnrollResponse, enroll
-from server.policy import PolicyResponse, PolicyPayload, update_policy, get_policy
+from server.policy import PolicyResponse, PolicyPayload, save_policy, get_policy
 import secrets
 
 
@@ -13,23 +13,55 @@ class EventBatchResponse(BaseModel):
     accepted: int
     status: str = "ok"
 
+def check_device_owner(device_id: str, user_id: int):
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT d.device_id
+            FROM devices d
+            JOIN children c ON d.child_id = c.child_id
+            WHERE d.device_id = ?
+            AND c.parent_id = ?
+        """, (device_id, user_id)).fetchone()
+
+    if row is None:
+        raise HTTPException(
+            status_code=403,
+            detail="You do not own this device"
+        )
+    return row["child_id"]
+
 @router.post(
     "/events/",
     response_model=EventBatchResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
-async def receive_events(events: list[Event]) -> EventBatchResponse:
+async def receive_events(
+    events: list[Event], 
+    current_user: int = Depends(get_current_user)
+    ) -> EventBatchResponse:
     for event in events:
+        child_id = check_device_owner(event.device_id, current_user)
+
+        if child_id != event.child_id:
+            raise HTTPException(403, "Invalid child for device")
+    for event in events:    
         process_event(event)
+
     return EventBatchResponse(accepted=len(events))
 
 @router.get("/stats/daily")
-async def get_daily_stats(device_id: str, stat_date: str):
+async def get_daily_stats(
+    device_id: str, 
+    stat_date: str, 
+    current_user: int = Depends(get_current_user)
+    ):
+    check_device_owner(device_id, current_user)
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT * FROM daily_stats WHERE device_id = ? AND stat_date = ?",
             (device_id, stat_date),
         ).fetchall()
+
     return [dict(r) for r in rows]
 
 class AuthResponse(BaseModel):
@@ -38,12 +70,13 @@ class AuthResponse(BaseModel):
 
 @router.post("/auth", response_model=AuthResponse)
 async def authentication(request: LoginRequest) -> AuthResponse:
-    if not login(request):
+    user_id = login(request)
+    if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
-    token = secrets.token_urlsafe(32)
+    token = create_token(user_id)
     return AuthResponse(access_token=token)
 
 class RegisterResponse(BaseModel):
@@ -76,11 +109,20 @@ async def enroll_device(request: EnrollRequest) -> EnrollResponse:
     return EnrollResponse(request.device_id) 
 
 @router.put("/policy/{device_id}",response_model=PolicyResponse)
-async def update_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
-    return update_policy
+async def update_policy(
+    device_id: str,
+    policy: PolicyPayload, 
+    current_user: int = Depends(get_current_user)
+    ) -> PolicyResponse:
+    check_device_owner(device_id, current_user)
+    return save_policy(device_id, policy)
 
 @router.get("/policy/{device_id}", response_model=PolicyResponse)
-async def read_policy(device_id: str) -> PolicyResponse:
+async def read_policy(
+    device_id: str, 
+    current_user: int = Depends(get_current_user)
+    ) -> PolicyResponse:
+    check_device_owner(device_id, current_user)
     policy = get_policy(device_id)
     if policy is None:
         raise HTTPException(
