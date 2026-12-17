@@ -75,16 +75,12 @@ def insert_token(conn, user_id: int, token_type: str, lifetime: timedelta, devic
 
 
 def create_token(user_id: int):
-    token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    # tạo code hết hạn sau 15p
-    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
-
-    return insert_token(
-        conn=get_connection(), 
-        user_id=user_id, 
-        token_type="parent_access",
-        expires_at=timedelta(minutes=15),
+    with get_connection() as conn:
+        return insert_token(
+            conn=conn,
+            user_id=user_id,
+            token_type="parent_access",
+            lifetime=timedelta(minutes=15),
         )
 
 def create_agent_tokens(conn, parent_id: int, device_id: str):
@@ -113,6 +109,7 @@ def verify_token(token: str):
             """
             SELECT * FROM auth_tokens
             WHERE token_hash = ?
+              AND revoked_at IS NULL
             """,
             (token_hash,)
         ).fetchone()
@@ -121,6 +118,8 @@ def verify_token(token: str):
         return None
 
     expires_at = datetime.fromisoformat(row["expires_at"])
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
 
     if datetime.now(timezone.utc) >= expires_at:
         return None

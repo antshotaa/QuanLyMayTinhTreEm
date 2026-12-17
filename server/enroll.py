@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel, Field
 from server.database import get_connection
 from fastapi import HTTPException
-from server.auth import create_tokens
+from server.auth import create_agent_tokens
 import sqlite3
 import uuid
 
@@ -174,7 +174,7 @@ def enroll(request: EnrollRequest) -> EnrollResponse:
                 (code,),
             )
 
-            access_token, refresh_token = create_tokens(
+            access_token, refresh_token = create_agent_tokens(
                 conn, parent_id=parent_id, device_id=device_id
             )
 

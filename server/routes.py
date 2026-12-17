@@ -3,7 +3,13 @@ from pydantic import BaseModel
 from server.events import Event, process_event
 from server.database import get_connection, init_db
 from server.auth import login, LoginRequest, register, create_token, get_current_user
-from server.enroll import EnrollRequest, EnrollResponse, enroll
+from server.enroll import (
+    EnrollRequest,
+    EnrollResponse,
+    PairingCodeResponse,
+    create_pairing_code,
+    enroll,
+)
 from server.policy import PolicyResponse, PolicyPayload, save_policy, get_policy
 import secrets
 
@@ -95,18 +101,51 @@ async def register_user(request: LoginRequest) -> RegisterResponse:
         )
     return RegisterResponse()
 
+class CreateChildRequest(BaseModel):
+    child_id: str
+
+@router.post("/children", status_code=status.HTTP_201_CREATED)
+async def create_child(
+    request: CreateChildRequest,
+    current_user: int = Depends(get_current_user),
+):
+    child_id = request.child_id.strip()
+    if not child_id:
+        raise HTTPException(status_code=400, detail="child_id cannot be empty")
+    with get_connection() as conn:
+        existing = conn.execute(
+            "SELECT child_id FROM children WHERE child_id = ?",
+            (child_id,),
+        ).fetchone()
+        if existing is not None:
+            raise HTTPException(status_code=409, detail="Child ID already exists")
+        conn.execute(
+            "INSERT INTO children (child_id, parent_id) VALUES (?, ?)",
+            (child_id, current_user),
+        )
+    return {"child_id": child_id, "parent_id": current_user}
+
+@router.post(
+    "/children/{child_id}/pairing-code",
+    response_model=PairingCodeResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def generate_pairing_code(
+    child_id: str,
+    current_user: int = Depends(get_current_user),
+) -> PairingCodeResponse:
+    result = create_pairing_code(parent_id=current_user, child_id=child_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Child not found")
+    return result
+
 @router.post(
     "/enroll",
     response_model=EnrollResponse,
     status_code=status.HTTP_201_CREATED,
 )
 async def enroll_device(request: EnrollRequest) -> EnrollResponse:
-    if not enroll(request):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Device already enrolled",
-        )
-    return EnrollResponse(request.device_id) 
+    return enroll(request)
 
 @router.put("/policy/{device_id}",response_model=PolicyResponse)
 async def update_policy(
