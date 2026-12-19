@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel, Field
 from server.database import get_connection
 from fastapi import HTTPException
-from server.auth import create_agent_tokens
+from server.auth import create_agent_token, create_refresh_token
 import sqlite3
 import uuid
 
@@ -31,7 +31,7 @@ def create_pairing_code(parent_id: int, child_id: str):
     expires_at = (now + timedelta(minutes=10)).isoformat()
 
     with get_connection() as conn:
-        # Kiểm tra xem trẻ có thuộc phụ huynh không
+        # kiểm tra xem trẻ có thuộc phụ huynh không
         child = conn.execute(
             """
             SELECT child_id FROM children
@@ -174,10 +174,10 @@ def enroll(request: EnrollRequest) -> EnrollResponse:
                 (code,),
             )
 
-            access_token, refresh_token = create_agent_tokens(
+            access_token = create_agent_token(
                 conn, parent_id=parent_id, device_id=device_id
             )
-
+            refresh_token = create_refresh_token(conn, parent_id=parent_id, device_id=device_id)
             return EnrollResponse(
                 device_id=device_id,
                 access_token=access_token,

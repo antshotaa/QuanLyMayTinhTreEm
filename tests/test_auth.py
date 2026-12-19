@@ -1,8 +1,4 @@
-
-import pytest
-import hashlib
-
-from server.database import get_connection, init_db
+from server.database import get_connection
 from server.auth import (
     verify_token,
     create_token,
@@ -14,18 +10,6 @@ from server.auth import (
     login,
     LoginRequest,
 )
-
-@pytest.fixture(autouse=True)
-def setup_database():
-    init_db()
-
-@pytest.fixture
-def conn():
-    connection = get_connection()
-    try:
-        yield connection
-    finally:
-        connection.close()
 
 def test_valid_parent_token():
     token = create_token(user_id=1)
