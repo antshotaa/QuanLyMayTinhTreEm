@@ -2,7 +2,7 @@ from fastapi import APIRouter, status, HTTPException, Depends
 from pydantic import BaseModel
 from server.events import Event, process_event
 from server.database import get_connection, init_db
-from server.auth import login, LoginRequest, register, create_token, get_current_user
+from server.auth import login, LoginRequest, register, create_token, get_current_parent, get_current_agent
 from server.enroll import (
     EnrollRequest,
     EnrollResponse,
@@ -43,9 +43,11 @@ def check_device_owner(device_id: str, user_id: int):
 )
 async def receive_events(
     events: list[Event], 
-    current_user: int = Depends(get_current_user)
+    current_user: int = Depends(get_current_agent)
     ) -> EventBatchResponse:
     for event in events:
+        if event.device_id != current_user["device_id"]:
+            raise HTTPException(403, "Invalid device")
         child_id = check_device_owner(event.device_id, current_user)
 
         if child_id != event.child_id:
@@ -59,7 +61,7 @@ async def receive_events(
 async def get_daily_stats(
     device_id: str, 
     stat_date: str, 
-    current_user: int = Depends(get_current_user)
+    current_user: int = Depends(get_current_parent)
     ):
     check_device_owner(device_id, current_user)
     with get_connection() as conn:
@@ -107,7 +109,7 @@ class CreateChildRequest(BaseModel):
 @router.post("/children", status_code=status.HTTP_201_CREATED)
 async def create_child(
     request: CreateChildRequest,
-    current_user: int = Depends(get_current_user),
+    current_user: int = Depends(get_current_parent),
 ):
     child_id = request.child_id.strip()
     if not child_id:
@@ -132,7 +134,7 @@ async def create_child(
 )
 async def generate_pairing_code(
     child_id: str,
-    current_user: int = Depends(get_current_user),
+    current_user: int = Depends(get_current_parent),
 ) -> PairingCodeResponse:
     result = create_pairing_code(parent_id=current_user, child_id=child_id)
     if result is None:
@@ -151,7 +153,7 @@ async def enroll_device(request: EnrollRequest) -> EnrollResponse:
 async def update_policy(
     device_id: str,
     policy: PolicyPayload, 
-    current_user: int = Depends(get_current_user)
+    current_user: int = Depends(get_current_parent)
     ) -> PolicyResponse:
     check_device_owner(device_id, current_user)
     return save_policy(device_id, policy)
@@ -159,7 +161,7 @@ async def update_policy(
 @router.get("/policy/{device_id}", response_model=PolicyResponse)
 async def read_policy(
     device_id: str, 
-    current_user: int = Depends(get_current_user)
+    current_user: int = Depends(get_current_parent)
     ) -> PolicyResponse:
     check_device_owner(device_id, current_user)
     policy = get_policy(device_id)

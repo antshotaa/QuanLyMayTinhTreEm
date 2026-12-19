@@ -83,7 +83,7 @@ def create_token(user_id: int):
             lifetime=timedelta(minutes=15),
         )
 
-def create_agent_tokens(conn, parent_id: int, device_id: str):
+def create_agent_token(conn, parent_id: int, device_id: str):
     # tạo cặp token agent trong cùng transaction enroll
     access_token = insert_token(
         conn,
@@ -92,6 +92,9 @@ def create_agent_tokens(conn, parent_id: int, device_id: str):
         lifetime=timedelta(minutes=15),
         device_id=device_id,
     )
+    return access_token
+
+def create_refresh_token(conn, parent_id: int, device_id: str):
     refresh_token = insert_token(
         conn,
         user_id=parent_id,
@@ -99,9 +102,35 @@ def create_agent_tokens(conn, parent_id: int, device_id: str):
         lifetime=timedelta(days=30),
         device_id=device_id,
     )
-    return access_token, refresh_token
+    return refresh_token
 
-def verify_token(token: str):
+def create_expired_token(conn, parent_id: int, device_id: str):
+    expired_token = insert_token(
+        conn,
+        user_id=parent_id,
+        token_type="parent_access",
+        lifetime=timedelta(days=-1),
+        device_id=device_id,
+    )
+    return expired_token
+
+def revoke_token(token: str):
+    now = datetime.now(timezone.utc).isoformat()
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    with get_connection() as conn:
+        check = conn.execute(
+            """
+            UPDATE auth_tokens
+            SET revoked_at = ?
+            WHERE token_hash = ?
+            AND revoked_at IS NULL
+            """,
+            (now,token_hash)
+        )
+    return check.rowcount > 0
+
+
+def verify_token(token: str, type: str):
     token_hash = hashlib.sha256(token.encode()).hexdigest()
 
     with get_connection() as conn:
@@ -124,19 +153,45 @@ def verify_token(token: str):
     if datetime.now(timezone.utc) >= expires_at:
         return None
 
-    return row["user_id"]
+    if (row["token_type"] != type):
+        return None
+    
+    return {
+        "user_id": row["user_id"],
+        "device_id": row["device_id"],
+    }
 
 bearer = HTTPBearer(auto_error=False)
 
-def get_current_user(
+def get_current_parent(
     credentials: HTTPAuthorizationCredentials = Depends(bearer)
 ):
     if credentials is None:
-        raise HTTPException(status_code=401, detail="Missing token")
+        raise HTTPException(401, "Missing token")
 
-    user_id = verify_token(credentials.credentials)
+    payload = verify_token(
+        credentials.credentials,
+        "parent_access"
+    )
 
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="Invalid token")
+    if payload is None:
+        raise HTTPException(401, "Invalid parent token")
 
-    return user_id
+    return payload["user_id"]
+
+
+def get_current_agent(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer)
+):
+    if credentials is None:
+        raise HTTPException(401, "Missing token")
+
+    payload = verify_token(
+        credentials.credentials,
+        "agent_access"
+    )
+
+    if payload is None:
+        raise HTTPException(401, "Invalid agent token")
+
+    return payload
