@@ -3,6 +3,8 @@ import struct
 import threading
 from typing import Callable
 
+from agent.network.domain_classifier import DomainClassifier
+
 
 PERMANENT_ALLOWLIST = {
     "localhost",
@@ -96,12 +98,18 @@ class LocalDNSProxy:
         listen_port: int = 53,
         upstream_dns: tuple[str, int] = ("1.1.1.1", 53),
         on_event: Callable[[str, str], None] | None = None,
+        classifier: DomainClassifier | None = None,
+        blocked_categories: set[str] | None = None,
+        block_doh: bool = True,
     ):
         self.listen_host = listen_host
         self.listen_port = listen_port
         self.upstream_dns = upstream_dns
         self.on_event = on_event
+        self.classifier = classifier or DomainClassifier()
+        self.block_doh = block_doh
         self._blocked_domains: set[str] = set()
+        self._blocked_categories: set[str] = set(blocked_categories or set())
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._sock: socket.socket | None = None
@@ -112,6 +120,13 @@ class LocalDNSProxy:
             self._blocked_domains = {
                 d.lower().strip(".") for d in domains if d and d.strip()
             }
+
+    def update_blocked_categories(self, categories: list[str] | set[str]):
+        with self._lock:
+            self._blocked_categories = {c.strip().lower() for c in categories if c and c.strip()}
+
+    def apply_age_6_11_default_policy(self):
+        self.update_blocked_categories(self.classifier.default_age_6_11_blocked)
 
     def is_permanently_allowed(self, domain: str) -> bool:
         d = domain.lower().strip(".")
@@ -125,11 +140,19 @@ class LocalDNSProxy:
             return False
         if d in DOH_CANARY_DOMAINS:
             return True
+        if self.block_doh and self.classifier.is_doh_endpoint(d):
+            return True
         with self._lock:
-            return any(
+            if any(
                 d == blocked or d.endswith(f".{blocked}")
                 for blocked in self._blocked_domains
-            )
+            ):
+                return True
+            if self._blocked_categories:
+                category = self.classifier.classify(d)
+                if category in self._blocked_categories:
+                    return True
+        return False
 
     def start(self):
         if self._thread and self._thread.is_alive():
