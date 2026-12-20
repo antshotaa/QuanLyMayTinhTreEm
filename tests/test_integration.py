@@ -50,7 +50,12 @@ def test_integration_1_enrollment_issues_signed_initial_policy():
         assert enforcer.verify_signature(policy) is True
 
 
-def test_integration_2_policy_update_heartbeat_and_audit_log():
+def test_integration_2_policy_update_heartbeat_and_audit_log(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from agent import config
+    from agent.storage import local_store
+
+    monkeypatch.setattr(local_store, "settings", replace(config.settings, data_dir=tmp_path))
     with TestClient(app) as client:
         parent_token = _register_and_login(client, "parent_s2")
         enrolled = _enroll_device(client, parent_token, "child_s2")

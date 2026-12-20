@@ -1,0 +1,75 @@
+{
+  "description": "Bo du lieu kiem thu 60 ten mien an toan theo Phu luc Trang 11 (tuyet doi khong dung ten mien noi dung nguoi lon that).",
+  "education_20": [
+    "moet.gov.vn",
+    "hcmus.edu.vn",
+    "vnuhcm.edu.vn",
+    "vnu.edu.vn",
+    "hust.edu.vn",
+    "uit.edu.vn",
+    "hcmut.edu.vn",
+    "khanacademy.org",
+    "vi.wikipedia.org",
+    "scratch.mit.edu",
+    "code.org",
+    "duolingo.com",
+    "vio.edu.vn",
+    "olm.vn",
+    "hocmai.vn",
+    "kids.nationalgeographic.com",
+    "spaceplace.nasa.gov",
+    "dictionary.cambridge.org",
+    "docs.python.org",
+    "111.gov.vn"
+  ],
+  "child_entertainment_10": [
+    "youtubekids.com",
+    "pbskids.org",
+    "nickjr.com",
+    "sesamestreet.org",
+    "funbrain.com",
+    "coolmath4kids.com",
+    "abcya.com",
+    "starfall.com",
+    "nxbkimdong.com.vn",
+    "nhidong.org.vn"
+  ],
+  "social_media_8": [
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "x.com",
+    "snapchat.com",
+    "reddit.com",
+    "discord.com",
+    "threads.net"
+  ],
+  "online_games_7": [
+    "roblox.com",
+    "minecraft.net",
+    "poki.com",
+    "crazygames.com",
+    "y8.com",
+    "garena.vn",
+    "leagueoflegends.com"
+  ],
+  "doh_endpoints_5": [
+    "dns.google",
+    "cloudflare-dns.com",
+    "mozilla.cloudflare-dns.com",
+    "dns.quad9.net",
+    "doh.opendns.com"
+  ],
+  "simulated_blocked_10": [
+    "sim-restricted-01.example",
+    "sim-restricted-02.example",
+    "sim-restricted-03.example",
+    "sim-restricted-04.example",
+    "sim-restricted-05.example",
+    "sim-gambling-01.example.test",
+    "sim-gambling-02.example.test",
+    "sim-gambling-03.example.test",
+    "sim-violence-01.example.invalid",
+    "sim-violence-02.example.invalid"
+  ]
+}
