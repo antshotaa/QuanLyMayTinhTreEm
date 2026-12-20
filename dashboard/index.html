@@ -6,11 +6,15 @@
   <title>OpenGuard Kids — Bảng điều khiển gia đình</title>
   <style>
     :root {
-      --bg: #f4f7f9;
+      --bg: #f3f6f9;
       --card: #ffffff;
       --primary: #1b4965;
+      --primary-light: #e6f0f7;
       --accent: #2d6a4f;
+      --accent-soft: #d8f3dc;
+      --warn: #d97706;
       --danger: #b5173b;
+      --danger-soft: #fde2e7;
       --text: #1f2933;
       --muted: #616e7c;
       --border: #d9e2ec;
@@ -24,7 +28,7 @@
       line-height: 1.5;
     }
     header {
-      background: var(--primary);
+      background: linear-gradient(135deg, #1b4965, #275d7d);
       color: #fff;
       padding: 14px 18px;
       display: flex;
@@ -32,23 +36,45 @@
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
     }
-    header h1 { margin: 0; font-size: 1.15rem; }
-    header small { opacity: 0.85; font-size: 0.85rem; }
-    main { max-width: 1080px; margin: 18px auto; padding: 0 14px 40px; }
+    header h1 { margin: 0; font-size: 1.2rem; }
+    header small { opacity: 0.9; font-size: 0.85rem; }
+    .user-badge {
+      background: rgba(255, 255, 255, 0.16);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+    }
+    main { max-width: 1180px; margin: 18px auto; padding: 0 14px 48px; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
       gap: 16px;
     }
-    .card {
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
+      padding: 14px;
+    }
+    .kpi .kpi-label { font-size: 0.8rem; color: var(--muted); }
+    .kpi .kpi-value { font-size: 1.45rem; font-weight: 700; color: var(--primary); margin-top: 2px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
       padding: 16px;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
     }
     .card h2 { margin-top: 0; font-size: 1.05rem; color: var(--primary); }
+    .card-full { grid-column: 1 / -1; }
     label { display: block; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
     input, select, textarea {
       width: 100%;
@@ -57,35 +83,130 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       font-size: 0.95rem;
+      font-family: inherit;
     }
     button {
       margin-top: 10px;
-      padding: 9px 14px;
+      padding: 8px 14px;
       border: none;
       border-radius: 6px;
       background: var(--primary);
       color: #fff;
       font-weight: 600;
       cursor: pointer;
+      font-size: 0.9rem;
     }
+    button:hover { filter: brightness(1.06); }
     button.secondary { background: var(--accent); }
+    button.warn { background: var(--warn); }
     button.danger { background: var(--danger); }
+    button.soft { background: var(--primary-light); color: var(--primary); }
+    button.small { padding: 4px 9px; font-size: 0.8rem; margin-top: 0; }
     button.outline {
       background: transparent;
       color: #fff;
-      border: 1px solid rgba(255, 255, 255, 0.5);
+      border: 1px solid rgba(255, 255, 255, 0.55);
       margin-top: 0;
     }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .tabs button { margin-top: 0; background: #d9e2ec; color: var(--text); }
     .tabs button.active { background: var(--primary); color: #fff; }
     ul { padding-left: 18px; margin: 6px 0; }
-    .hidden { display: none; }
+    li { margin-bottom: 6px; }
+    .hidden { display: none !important; }
     .status-msg { margin-top: 8px; font-size: 0.9rem; color: var(--accent); }
     .error-msg { margin-top: 8px; font-size: 0.9rem; color: var(--danger); }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    .info-banner {
+      background: var(--accent-soft);
+      border: 1px solid #b7e4c7;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 16px;
+      font-size: 0.92rem;
+    }
+    .eye-banner {
+      background: #fff8e6;
+      border: 1px solid #f5d07a;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      font-size: 0.9rem;
+    }
+    .bar-row { margin-bottom: 10px; }
+    .bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      margin-bottom: 3px;
+    }
+    .bar-track {
+      height: 10px;
+      background: #e9eef3;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #1b4965, #2d6a4f);
+      border-radius: 999px;
+    }
+    .schedule-wrap {
+      overflow-x: auto;
+      margin-top: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      background: #fafcfd;
+    }
+    .schedule-grid {
+      display: grid;
+      grid-template-columns: 56px repeat(48, minmax(14px, 1fr));
+      gap: 2px;
+      min-width: 760px;
+      user-select: none;
+    }
+    .sch-head {
+      font-size: 0.65rem;
+      color: var(--muted);
+      text-align: center;
+      padding-bottom: 4px;
+    }
+    .sch-day {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+    }
+    .sch-cell {
+      height: 20px;
+      border-radius: 3px;
+      cursor: pointer;
+      border: 1px solid rgba(0, 0, 0, 0.06);
+    }
+    .sch-cell.allow { background: #52b788; }
+    .sch-cell.block { background: #f2b8c6; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .badge-ok { background: var(--accent-soft); color: var(--accent); }
+    .badge-no { background: var(--danger-soft); color: var(--danger); }
+    .badge-wait { background: #fff3cd; color: #856404; }
+    .demo-hint {
+      margin-top: 14px;
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--primary-light);
+      font-size: 0.82rem;
+      color: var(--primary);
+    }
   </style>
 </head>
 <body>
@@ -95,22 +216,28 @@
       <small>Công cụ đồng hành cùng con — Minh bạch hai chiều</small>
     </div>
     <div class="row">
+      <span id="userBadge" class="user-badge hidden"></span>
       <button id="logoutBtn" class="outline hidden" type="button">Đăng xuất</button>
     </div>
   </header>
 
   <main>
-    <section id="authSection" class="card" style="max-width: 420px; margin: 24px auto;">
-      <h2>Đăng nhập / Đăng ký phụ huynh</h2>
+    <section id="authSection" class="card" style="max-width: 440px; margin: 24px auto;">
+      <h2>Đăng nhập / Đăng ký</h2>
       <label for="usernameInput">Tên đăng nhập</label>
-      <input id="usernameInput" type="text" placeholder="parent_demo" />
+      <input id="usernameInput" type="text" placeholder="parent_demo hoặc child_demo" />
       <label for="passwordInput">Mật khẩu (tối thiểu 10 ký tự)</label>
       <input id="passwordInput" type="password" placeholder="••••••••••" />
       <div class="row">
         <button id="loginBtn" type="button">Đăng nhập</button>
-        <button id="registerBtn" class="secondary" type="button">Đăng ký</button>
+        <button id="registerBtn" class="secondary" type="button">Đăng ký phụ huynh</button>
       </div>
       <div id="authMessage" class="status-msg"></div>
+      <div class="demo-hint">
+        <strong>Tài khoản demo (sau khi chạy seed):</strong><br />
+        • Phụ huynh: <code>parent_demo</code> / <code>OpenGuardDemo2026!</code><br />
+        • Trẻ xem minh bạch: <code>child_demo</code> / <code>ChildViewDemo2026!</code>
+      </div>
     </section>
 
     <section id="appSection" class="hidden">
@@ -125,63 +252,126 @@
             <label for="deviceSelect" style="margin-top: 0;">Chọn thiết bị</label>
             <select id="deviceSelect"></select>
           </div>
-          <button id="refreshAllBtn" type="button">Làm mới dữ liệu</button>
+          <div class="row">
+            <button id="refreshAllBtn" type="button">Làm mới</button>
+            <button id="exportCsvBtn" class="soft" type="button">Xuất báo cáo CSV</button>
+          </div>
         </div>
         <div id="globalMessage" class="status-msg"></div>
       </div>
 
-      <div id="parentView" class="grid">
+      <div id="childFriendlyBanner" class="hidden">
+        <div class="info-banner">
+          <strong>Chào em! Ứng dụng này ghi nhận gì về em?</strong><br />
+          OpenGuard Kids giúp ba mẹ đồng hành cùng em dùng máy tính an toàn. Ứng dụng <strong>chỉ ghi nhận</strong> tên ứng dụng, tên trang web chính và thời gian dùng — <strong>không bao giờ</strong> đọc tin nhắn, bài làm, phím gõ hay chụp màn hình. Cổng trường học và <strong>Tổng đài 111</strong> luôn mở.
+        </div>
+        <div class="eye-banner">
+          <strong>Mẹo bảo vệ mắt (Quy tắc 20-20-20):</strong> Cứ mỗi <strong>20 phút</strong> học hoặc dùng máy tính, em hãy nhìn ra xa khoảng <strong>6 mét (20 feet)</strong> trong <strong>20 giây</strong> để mắt được nghỉ ngơi nhé!
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Thời lượng hôm nay</div>
+          <div id="kpiTodayMin" class="kpi-value">0 phút</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Hạn mức ngày thường / cuối tuần</div>
+          <div id="kpiQuota" class="kpi-value">-- / -- phút</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Số lần bị chặn (7 ngày)</div>
+          <div id="kpiBlocked" class="kpi-value">0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Yêu cầu đang chờ</div>
+          <div id="kpiPending" class="kpi-value">0</div>
+        </div>
+      </div>
+
+      <div class="grid" style="margin-bottom: 16px;">
         <div class="card">
-          <h2>1. Ghép đôi thiết bị mới</h2>
-          <label for="newChildId">Mã hồ sơ trẻ</label>
+          <h2>Biểu đồ thời lượng hôm nay (theo ứng dụng)</h2>
+          <div id="dailyChartBox"></div>
+        </div>
+        <div class="card">
+          <h2>Biểu đồ thời lượng theo tuần (7 ngày gần nhất)</h2>
+          <div id="weeklyChartBox"></div>
+        </div>
+      </div>
+
+      <div id="parentView" class="grid" style="margin-bottom: 16px;">
+        <div class="card">
+          <h2>1. Quản lý trẻ & Ghép đôi thiết bị</h2>
+          <label for="newChildId">Mã hồ sơ trẻ mới</label>
           <input id="newChildId" type="text" placeholder="be_an_01" />
           <button id="createChildBtn" type="button">Tạo hồ sơ trẻ</button>
-          <label for="pairChildSelect">Chọn trẻ để lấy mã 8 ký tự</label>
+
+          <label for="pairChildSelect">Chọn hồ sơ trẻ</label>
           <select id="pairChildSelect"></select>
-          <button id="pairCodeBtn" class="secondary" type="button">Tạo mã ghép đôi (10 phút)</button>
+          <button id="pairCodeBtn" class="secondary" type="button">Tạo mã ghép đôi 8 ký tự (10 phút)</button>
+
+          <label for="childViewUser">Tạo tài khoản trẻ xem minh bạch (child-view)</label>
+          <input id="childViewUser" type="text" placeholder="ten_dang_nhap_tre" />
+          <input id="childViewPass" type="password" placeholder="Mật khẩu >= 10 ký tự" />
+          <button id="createChildViewBtn" class="soft" type="button">Tạo tài khoản child-view</button>
           <div id="pairingResult" class="status-msg"></div>
         </div>
 
         <div class="card">
-          <h2>2. Lệnh khẩn cấp (WebSocket)</h2>
-          <p style="font-size: 0.9rem; color: var(--muted);">
-            Áp dụng tức thời xuống máy của trẻ (khóa/mở khóa hoặc thưởng thêm giờ).
+          <h2>2. Lệnh khẩn cấp (WebSocket &lt; 5s)</h2>
+          <p style="font-size: 0.88rem; color: var(--muted);">
+            Gửi lệnh trực tiếp xuống Agent trên máy trẻ. Nếu Agent tạm mất mạng, lệnh được giữ ở hàng đợi nhịp tim.
           </p>
           <div class="row">
             <button id="cmdLockBtn" class="danger" type="button">Khóa máy ngay</button>
             <button id="cmdUnlockBtn" class="secondary" type="button">Mở khóa</button>
             <button id="cmdAdd15Btn" type="button">Cộng thêm 15 phút</button>
           </div>
-        </div>
-
-        <div class="card">
-          <h2>3. Cấu hình chính sách</h2>
-          <label for="dailyLimit">Hạn mức ngày thường (phút)</label>
-          <input id="dailyLimit" type="number" min="5" max="1440" value="120" />
-          <label for="weekendLimit">Hạn mức cuối tuần (phút)</label>
-          <input id="weekendLimit" type="number" min="5" max="1440" value="120" />
-          <label for="blockedApps">Ứng dụng bị chặn (mỗi dòng 1 tên, ví dụ: game.exe)</label>
-          <textarea id="blockedApps" rows="3"></textarea>
-          <label for="blockedDomains">Tên miền bị chặn (mỗi dòng 1 tên miền)</label>
-          <textarea id="blockedDomains" rows="3"></textarea>
-          <button id="savePolicyBtn" type="button">Lưu & đồng bộ chính sách</button>
-        </div>
-
-        <div class="card">
-          <h2>4. Yêu cầu từ trẻ</h2>
+          <h2 style="margin-top: 18px;">Yêu cầu từ trẻ (NT3)</h2>
           <ul id="unlockRequestsList"></ul>
         </div>
 
-        <div class="card">
-          <h2>5. Quyền riêng tư & Dữ liệu</h2>
-          <p style="font-size: 0.9rem; color: var(--muted);">
-            Dữ liệu được tự động xóa sau 90 ngày. Phụ huynh có thể xóa toàn bộ dữ liệu hoạt động của trẻ ngay lập tức.
-          </p>
-          <button id="deleteChildDataBtn" class="danger" type="button">Xóa toàn bộ dữ liệu của con tôi</button>
+        <div class="card card-full">
+          <h2>3. Cấu hình chính sách & Lịch tuần 7×48 (mỗi ô 30 phút)</h2>
+          <div class="grid">
+            <div>
+              <label for="dailyLimit">Hạn mức ngày thường (phút)</label>
+              <input id="dailyLimit" type="number" min="1" max="1440" value="90" />
+              <label for="weekendLimit">Hạn mức cuối tuần (phút)</label>
+              <input id="weekendLimit" type="number" min="1" max="1440" value="120" />
+              <label for="blockedApps">Ứng dụng bị chặn (mỗi dòng 1 tên hoặc sha256:...)</label>
+              <textarea id="blockedApps" rows="4"></textarea>
+            </div>
+            <div>
+              <label for="blockedDomains">Tên miền bị chặn (mỗi dòng 1 tên miền)</label>
+              <textarea id="blockedDomains" rows="7"></textarea>
+              <button id="apply611PresetBtn" class="soft small" type="button" style="margin-top: 8px;">
+                Điền mẫu chặn mặc định 6–11 tuổi (MXH + Trò chơi + Mô phỏng)
+              </button>
+            </div>
+          </div>
+
+          <label style="margin-top: 14px;">
+            Ma trận lịch tuần 7×48 (Xanh = Cho phép, Hồng = Khóa — bấm hoặc kéo chuột để đổi)
+          </label>
+          <div class="row" style="margin-top: 6px;">
+            <button id="schPresetAllowAll" class="soft small" type="button">Cho phép tất cả</button>
+            <button id="schPresetDaytime" class="soft small" type="button">Khung 07:00–21:00</button>
+            <button id="schPresetStudy" class="soft small" type="button">Học tập 07:00–11:30 &amp; 14:00–20:30</button>
+          </div>
+          <div class="schedule-wrap">
+            <div id="scheduleGrid" class="schedule-grid"></div>
+          </div>
+
+          <div class="row" style="justify-content: space-between; margin-top: 10px;">
+            <button id="savePolicyBtn" type="button">Lưu &amp; ký HMAC chính sách</button>
+            <button id="deleteChildDataBtn" class="danger" type="button">Xóa toàn bộ dữ liệu của con tôi</button>
+          </div>
         </div>
       </div>
 
-      <div id="sharedStats" class="grid" style="margin-top: 16px;">
+      <div id="sharedStats" class="grid">
         <div class="card">
           <h2>Top 10 ứng dụng (7 ngày)</h2>
           <ul id="topAppsList"></ul>
@@ -191,39 +381,58 @@
           <ul id="topDomainsList"></ul>
         </div>
         <div class="card">
-          <h2>Số lần bị chặn (7 ngày)</h2>
+          <h2>Thống kê chặn (7 ngày)</h2>
           <ul id="blockedCountsList"></ul>
         </div>
-        <div class="card">
-          <h2>Nhật ký thay đổi luật (Minh bạch hai chiều)</h2>
-          <table>
-            <thead>
-              <tr><th>Thời gian</th><th>Hành động</th><th>Chi tiết</th></tr>
-            </thead>
-            <tbody id="auditTableBody"></tbody>
-          </table>
+        <div class="card card-full">
+          <h2>Nhật ký thay đổi luật — Minh bạch hai chiều (NT5)</h2>
+          <div style="overflow-x: auto;">
+            <table>
+              <thead>
+                <tr><th>Thời gian (UTC)</th><th>Vai trò</th><th>Hành động</th><th>Đối tượng</th><th>IP</th></tr>
+              </thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
   <script>
-    const TOKEN_KEY = "ogk_parent_token";
     const $ = (id) => document.getElementById(id);
+    const DAY_LABELS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "CN"];
 
-    function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
-    function setToken(tok) {
-      if (tok) localStorage.setItem(TOKEN_KEY, tok);
-      else localStorage.removeItem(TOKEN_KEY);
+    let currentSession = null;
+    let scheduleMatrix = Array.from({ length: 7 }, () => Array(48).fill(1));
+    let isDraggingSchedule = false;
+    let dragPaintValue = 1;
+
+    function getCookie(name) {
+      const prefix = `${name}=`;
+      for (const part of document.cookie.split(";")) {
+        const trimmed = part.trim();
+        if (trimmed.startsWith(prefix)) {
+          return decodeURIComponent(trimmed.slice(prefix.length));
+        }
+      }
+      return "";
     }
 
     async function apiFetch(path, options = {}) {
+      const method = (options.method || "GET").toUpperCase();
       const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
-      const token = getToken();
-      if (token) headers["Authorization"] = `Bearer ${token}`;
-      const resp = await fetch(path, Object.assign({}, options, { headers }));
+      if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+        const csrf = getCookie("ogk_csrf");
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+      }
+      const resp = await fetch(
+        path,
+        Object.assign({ credentials: "same-origin" }, options, { method, headers })
+      );
       const text = await resp.text();
-      const data = text ? JSON.parse(text) : {};
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { raw: text }; }
       if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
       return data;
     }
@@ -250,6 +459,161 @@
       }
     }
 
+    function renderDailyChart(todayApps) {
+      const box = $("dailyChartBox");
+      box.replaceChildren();
+      if (!todayApps || !todayApps.length) {
+        const p = document.createElement("p");
+        p.style.color = "#616e7c";
+        p.textContent = "Hôm nay chưa ghi nhận thời lượng ứng dụng.";
+        box.appendChild(p);
+        return;
+      }
+      const maxSec = Math.max(...todayApps.map((a) => a.total_sec || 0), 60);
+      for (const app of todayApps) {
+        const mins = Math.round((app.total_sec || 0) / 60);
+        const pct = Math.max(4, Math.round(((app.total_sec || 0) / maxSec) * 100));
+        const row = document.createElement("div");
+        row.className = "bar-row";
+
+        const label = document.createElement("div");
+        label.className = "bar-label";
+        const left = document.createElement("span");
+        left.textContent = app.subject;
+        const right = document.createElement("strong");
+        right.textContent = `${mins} phút`;
+        label.append(left, right);
+
+        const track = document.createElement("div");
+        track.className = "bar-track";
+        const fill = document.createElement("div");
+        fill.className = "bar-fill";
+        fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+
+        row.append(label, track);
+        box.appendChild(row);
+      }
+    }
+
+    function renderWeeklyChart(series) {
+      const box = $("weeklyChartBox");
+      box.replaceChildren();
+      if (!series || !series.length) {
+        box.textContent = "Chưa có dữ liệu tuần.";
+        return;
+      }
+      const svgNS = "http://www.w3.org/2000/svg";
+      const width = 460;
+      const height = 180;
+      const padBottom = 28;
+      const padTop = 22;
+      const maxMin = Math.max(...series.map((s) => Math.round((s.total_sec || 0) / 60)), 10);
+
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      svg.style.width = "100%";
+      svg.style.height = "auto";
+
+      const barSpace = width / series.length;
+      const barWidth = Math.min(40, barSpace - 14);
+
+      series.forEach((item, idx) => {
+        const mins = Math.round((item.total_sec || 0) / 60);
+        const usableH = height - padBottom - padTop;
+        const barH = Math.max(4, Math.round((mins / maxMin) * usableH));
+        const x = Math.round(idx * barSpace + (barSpace - barWidth) / 2);
+        const y = height - padBottom - barH;
+
+        const rect = document.createElementNS(svgNS, "rect");
+        rect.setAttribute("x", String(x));
+        rect.setAttribute("y", String(y));
+        rect.setAttribute("width", String(barWidth));
+        rect.setAttribute("height", String(barH));
+        rect.setAttribute("rx", "4");
+        rect.setAttribute("fill", idx === series.length - 1 ? "#2d6a4f" : "#1b4965");
+        svg.appendChild(rect);
+
+        const valTxt = document.createElementNS(svgNS, "text");
+        valTxt.setAttribute("x", String(x + barWidth / 2));
+        valTxt.setAttribute("y", String(y - 5));
+        valTxt.setAttribute("text-anchor", "middle");
+        valTxt.setAttribute("font-size", "11");
+        valTxt.setAttribute("fill", "#1f2933");
+        valTxt.textContent = `${mins}p`;
+        svg.appendChild(valTxt);
+
+        const dayTxt = document.createElementNS(svgNS, "text");
+        dayTxt.setAttribute("x", String(x + barWidth / 2));
+        dayTxt.setAttribute("y", String(height - 8));
+        dayTxt.setAttribute("text-anchor", "middle");
+        dayTxt.setAttribute("font-size", "10");
+        dayTxt.setAttribute("fill", "#616e7c");
+        dayTxt.textContent = item.date.slice(5);
+        svg.appendChild(dayTxt);
+      });
+
+      box.appendChild(svg);
+    }
+
+    function renderScheduleGrid() {
+      const grid = $("scheduleGrid");
+      grid.replaceChildren();
+
+      const corner = document.createElement("div");
+      corner.className = "sch-head";
+      corner.textContent = "Ngày";
+      grid.appendChild(corner);
+
+      for (let slot = 0; slot < 48; slot++) {
+        const head = document.createElement("div");
+        head.className = "sch-head";
+        head.textContent = slot % 4 === 0 ? `${String(slot / 2).padStart(2, "0")}` : "";
+        grid.appendChild(head);
+      }
+
+      for (let d = 0; d < 7; d++) {
+        const dayEl = document.createElement("div");
+        dayEl.className = "sch-day";
+        dayEl.textContent = DAY_LABELS[d];
+        grid.appendChild(dayEl);
+
+        for (let s = 0; s < 48; s++) {
+          const cell = document.createElement("div");
+          cell.className = `sch-cell ${scheduleMatrix[d][s] ? "allow" : "block"}`;
+          const hour = String(Math.floor(s / 2)).padStart(2, "0");
+          const min = s % 2 === 0 ? "00" : "30";
+          cell.title = `${DAY_LABELS[d]} ${hour}:${min} — ${scheduleMatrix[d][s] ? "Cho phép" : "Khóa"}`;
+
+          cell.onmousedown = (e) => {
+            e.preventDefault();
+            isDraggingSchedule = true;
+            dragPaintValue = scheduleMatrix[d][s] ? 0 : 1;
+            scheduleMatrix[d][s] = dragPaintValue;
+            cell.className = `sch-cell ${dragPaintValue ? "allow" : "block"}`;
+          };
+          cell.onmouseenter = () => {
+            if (!isDraggingSchedule) return;
+            scheduleMatrix[d][s] = dragPaintValue;
+            cell.className = `sch-cell ${dragPaintValue ? "allow" : "block"}`;
+          };
+          grid.appendChild(cell);
+        }
+      }
+    }
+
+    window.addEventListener("mouseup", () => { isDraggingSchedule = false; });
+
+    function setActiveTab(mode) {
+      const isChildOnly = currentSession && currentSession.role === "child-view";
+      const showChild = isChildOnly || mode === "child";
+      $("tabParent").classList.toggle("hidden", isChildOnly);
+      $("tabParent").classList.toggle("active", !showChild);
+      $("tabChild").classList.toggle("active", showChild);
+      $("parentView").classList.toggle("hidden", showChild);
+      $("childFriendlyBanner").classList.toggle("hidden", !showChild);
+    }
+
     async function loadDashboardData() {
       const data = await apiFetch("/children");
       const devSel = $("deviceSelect");
@@ -267,7 +631,8 @@
       for (const dev of data.devices) {
         const opt = document.createElement("option");
         opt.value = dev.device_id;
-        opt.textContent = `${dev.child_id} — ${dev.device_id.slice(0, 8)}...`;
+        const stateText = dev.is_locked ? "Đang khóa" : "Hoạt động";
+        opt.textContent = `${dev.child_id} — ${dev.device_id} (${stateText})`;
         devSel.appendChild(opt);
       }
       if (prevDev && data.devices.some((d) => d.device_id === prevDev)) {
@@ -282,29 +647,56 @@
       const [policy, summary, audits] = await Promise.all([
         apiFetch(`/policy/${encodeURIComponent(deviceId)}`),
         apiFetch(`/reports/summary?device_id=${encodeURIComponent(deviceId)}&days=7`),
-        apiFetch(`/audit?device_id=${encodeURIComponent(deviceId)}&limit=15`),
+        apiFetch(`/audit?device_id=${encodeURIComponent(deviceId)}&limit=20`),
       ]);
+
       $("dailyLimit").value = policy.daily_limit_minutes;
       $("weekendLimit").value = policy.weekend_limit_minutes;
       $("blockedApps").value = (policy.blocked_apps || []).join("\n");
       $("blockedDomains").value = (policy.blocked_domains || []).join("\n");
 
+      if (Array.isArray(policy.schedule) && policy.schedule.length === 7 && policy.schedule[0].length === 48) {
+        scheduleMatrix = policy.schedule.map((row) => row.map((v) => (v ? 1 : 0)));
+      } else {
+        scheduleMatrix = Array.from({ length: 7 }, () => Array(48).fill(1));
+      }
+      renderScheduleGrid();
+
+      $("kpiTodayMin").textContent = `${Math.round((summary.today_total_sec || 0) / 60)} phút`;
+      $("kpiQuota").textContent = `${policy.daily_limit_minutes} / ${policy.weekend_limit_minutes} phút`;
+      const b = summary.blocked_counts || {};
+      const totalBlocked = (b.blocked_app || 0) + (b.blocked_domain || 0);
+      $("kpiBlocked").textContent = String(totalBlocked);
+      const pendingCount = (summary.unlock_requests || []).filter((r) => r.status === "Pending").length;
+      $("kpiPending").textContent = String(pendingCount);
+
+      renderDailyChart(summary.today_apps || []);
+      renderWeeklyChart(summary.daily_series || []);
+
       renderList("topAppsList", summary.top_apps || [], (li, item) => {
-        li.textContent = `${item.subject}: ${Math.round((item.total_sec || 0) / 60)} phút (${item.launches} lần)`;
+        li.textContent = `${item.subject}: ${Math.round((item.total_sec || 0) / 60)} phút (${item.launches} lượt)`;
       });
       renderList("topDomainsList", summary.top_domains || [], (li, item) => {
-        li.textContent = `${item.subject}: ${item.queries} lượt`;
+        li.textContent = `${item.subject}: ${item.queries} lượt truy cập`;
       });
-      const b = summary.blocked_counts || {};
       renderList("blockedCountsList", Object.entries(b), (li, [k, v]) => {
-        li.textContent = `${k}: ${v} lần`;
+        const label = k === "blocked_domain" ? "Trang web bị chặn" : "Ứng dụng bị chặn";
+        li.textContent = `${label}: ${v} lần`;
       });
+
       renderList("unlockRequestsList", summary.unlock_requests || [], (li, req) => {
-        li.textContent = `[${req.status}] ${req.reason} `;
-        if (req.status === "Pending") {
+        const badge = document.createElement("span");
+        badge.className = `badge ${
+          req.status === "Approved" ? "badge-ok" : req.status === "Rejected" ? "badge-no" : "badge-wait"
+        }`;
+        badge.textContent = req.status;
+        li.appendChild(badge);
+        li.appendChild(document.createTextNode(` ${req.reason} `));
+
+        if (req.status === "Pending" && currentSession && currentSession.role !== "child-view") {
           const approve = document.createElement("button");
           approve.textContent = "Duyệt +15p";
-          approve.className = "secondary";
+          approve.className = "secondary small";
           approve.style.marginLeft = "6px";
           approve.onclick = async () => {
             await apiFetch(`/unlock-requests/${req.id}/decision`, {
@@ -313,7 +705,19 @@
             });
             await loadDeviceDetails(deviceId);
           };
-          li.appendChild(approve);
+
+          const reject = document.createElement("button");
+          reject.textContent = "Từ chối";
+          reject.className = "danger small";
+          reject.style.marginLeft = "4px";
+          reject.onclick = async () => {
+            await apiFetch(`/unlock-requests/${req.id}/decision`, {
+              method: "POST",
+              body: JSON.stringify({ decision: "Rejected", minutes: 15 }),
+            });
+            await loadDeviceDetails(deviceId);
+          };
+          li.append(approve, reject);
         }
       });
 
@@ -321,38 +725,52 @@
       tbody.replaceChildren();
       for (const row of audits) {
         const tr = document.createElement("tr");
-        const c1 = document.createElement("td");
-        c1.textContent = (row.created_at || "").slice(0, 19).replace("T", " ");
-        const c2 = document.createElement("td");
-        c2.textContent = row.action;
-        const c3 = document.createElement("td");
-        c3.textContent = row.target_id;
-        tr.append(c1, c2, c3);
+        const cells = [
+          (row.created_at || "").slice(0, 19).replace("T", " "),
+          row.actor_role || "parent",
+          row.action,
+          row.target_id,
+          row.ip_address || "-",
+        ];
+        for (const text of cells) {
+          const td = document.createElement("td");
+          td.textContent = text;
+          tr.appendChild(td);
+        }
         tbody.appendChild(tr);
       }
     }
 
-    function updateAuthUI() {
-      const signedIn = Boolean(getToken());
+    async function checkSessionAndRender() {
+      try {
+        currentSession = await apiFetch("/auth/me");
+      } catch (_) {
+        currentSession = null;
+      }
+      const signedIn = Boolean(currentSession);
       $("authSection").classList.toggle("hidden", signedIn);
       $("appSection").classList.toggle("hidden", !signedIn);
       $("logoutBtn").classList.toggle("hidden", !signedIn);
+      $("userBadge").classList.toggle("hidden", !signedIn);
+
       if (signedIn) {
+        $("userBadge").textContent = `${currentSession.username} (${currentSession.role})`;
+        setActiveTab(currentSession.role === "child-view" ? "child" : "parent");
         loadDashboardData().catch((e) => setMsg("globalMessage", e.message, true));
       }
     }
 
     $("loginBtn").onclick = async () => {
       try {
-        const res = await apiFetch("/auth", {
+        await apiFetch("/auth", {
           method: "POST",
           body: JSON.stringify({
             username: $("usernameInput").value.trim(),
             password: $("passwordInput").value,
           }),
         });
-        setToken(res.access_token);
-        updateAuthUI();
+        setMsg("authMessage", "");
+        await checkSessionAndRender();
       } catch (e) { setMsg("authMessage", e.message, true); }
     };
 
@@ -371,25 +789,22 @@
 
     $("logoutBtn").onclick = async () => {
       try { await apiFetch("/auth/logout", { method: "POST" }); } catch (_) {}
-      setToken("");
-      updateAuthUI();
+      currentSession = null;
+      await checkSessionAndRender();
     };
 
-    $("tabParent").onclick = () => {
-      $("tabParent").classList.add("active");
-      $("tabChild").classList.remove("active");
-      $("parentView").classList.remove("hidden");
-    };
-    $("tabChild").onclick = () => {
-      $("tabChild").classList.add("active");
-      $("tabParent").classList.remove("active");
-      $("parentView").classList.add("hidden");
-    };
+    $("tabParent").onclick = () => setActiveTab("parent");
+    $("tabChild").onclick = () => setActiveTab("child");
 
     $("deviceSelect").onchange = () => {
       if ($("deviceSelect").value) loadDeviceDetails($("deviceSelect").value);
     };
     $("refreshAllBtn").onclick = () => loadDashboardData();
+    $("exportCsvBtn").onclick = () => {
+      const dev = $("deviceSelect").value;
+      if (!dev) return;
+      window.location.href = `/reports/export.csv?device_id=${encodeURIComponent(dev)}&days=7`;
+    };
 
     $("createChildBtn").onclick = async () => {
       try {
@@ -408,6 +823,46 @@
       } catch (e) { setMsg("pairingResult", e.message, true); }
     };
 
+    $("createChildViewBtn").onclick = async () => {
+      try {
+        const cid = $("pairChildSelect").value;
+        const u = $("childViewUser").value.trim();
+        const p = $("childViewPass").value;
+        await apiFetch(`/children/${encodeURIComponent(cid)}/viewer-account`, {
+          method: "POST",
+          body: JSON.stringify({ username: u, password: p }),
+        });
+        setMsg("pairingResult", `Đã tạo tài khoản trẻ xem "${u}" gắn với ${cid}.`);
+      } catch (e) { setMsg("pairingResult", e.message, true); }
+    };
+
+    $("schPresetAllowAll").onclick = () => {
+      scheduleMatrix = Array.from({ length: 7 }, () => Array(48).fill(1));
+      renderScheduleGrid();
+    };
+    $("schPresetDaytime").onclick = () => {
+      scheduleMatrix = Array.from({ length: 7 }, () =>
+        Array.from({ length: 48 }, (_, s) => (s >= 14 && s < 42 ? 1 : 0))
+      );
+      renderScheduleGrid();
+    };
+    $("schPresetStudy").onclick = () => {
+      scheduleMatrix = Array.from({ length: 7 }, () =>
+        Array.from({ length: 48 }, (_, s) => ((s >= 14 && s < 23) || (s >= 28 && s < 41) ? 1 : 0))
+      );
+      renderScheduleGrid();
+    };
+    $("apply611PresetBtn").onclick = () => {
+      $("blockedDomains").value = [
+        "facebook.com",
+        "instagram.com",
+        "tiktok.com",
+        "discord.com",
+        "roblox.com",
+        "sim-restricted-01.example",
+      ].join("\n");
+    };
+
     async function sendCmd(command, minutes = 15) {
       const dev = $("deviceSelect").value;
       if (!dev) return;
@@ -417,6 +872,7 @@
           body: JSON.stringify({ command, minutes, reason: "Dashboard command" }),
         });
         setMsg("globalMessage", `Đã gửi lệnh ${command} (realtime: ${res.delivered_realtime})`);
+        await loadDeviceDetails(dev);
       } catch (e) { setMsg("globalMessage", e.message, true); }
     }
     $("cmdLockBtn").onclick = () => sendCmd("lock");
@@ -434,10 +890,10 @@
             weekend_limit_minutes: Number($("weekendLimit").value),
             blocked_apps: $("blockedApps").value.split("\n").map((s) => s.trim()).filter(Boolean),
             blocked_domains: $("blockedDomains").value.split("\n").map((s) => s.trim()).filter(Boolean),
-            schedule: [],
+            schedule: scheduleMatrix,
           }),
         });
-        setMsg("globalMessage", "Đã lưu và ký HMAC chính sách mới.");
+        setMsg("globalMessage", "Đã lưu chính sách (kèm lịch tuần 7×48 và chữ ký HMAC).");
         await loadDeviceDetails(dev);
       } catch (e) { setMsg("globalMessage", e.message, true); }
     };
@@ -447,12 +903,12 @@
       if (!cid || !confirm(`Xác nhận xóa toàn bộ dữ liệu hoạt động của ${cid}?`)) return;
       try {
         await apiFetch(`/children/${encodeURIComponent(cid)}/data`, { method: "DELETE" });
-        setMsg("globalMessage", `Đã xóa toàn bộ dữ liệu của ${cid}.`);
+        setMsg("globalMessage", `Đã xóa toàn bộ dữ liệu của ${cid} (server + lệnh xóa đệm agent).`);
         await loadDashboardData();
       } catch (e) { setMsg("globalMessage", e.message, true); }
     };
 
-    updateAuthUI();
+    checkSessionAndRender();
   </script>
 </body>
 </html>
