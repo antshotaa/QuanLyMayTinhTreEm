@@ -315,6 +315,7 @@ class HeartbeatCommand(BaseModel):
 
 
 class HeartbeatResponse(BaseModel):
+    child_id: str = ""
     server_time: str
     clock_skew_sec: int
     policy_version: int
@@ -369,6 +370,12 @@ async def agent_heartbeat(
                 now_iso,
             ),
         )
+        device_row = conn.execute(
+            "SELECT child_id FROM devices WHERE device_id = ?",
+            (device_id,),
+        ).fetchone()
+        child_id = device_row["child_id"] if device_row else ""
+
         policy_row = conn.execute(
             "SELECT policy_version FROM policy WHERE device_id = ?",
             (device_id,),
@@ -403,6 +410,7 @@ async def agent_heartbeat(
         for row in pending_rows
     ]
     return HeartbeatResponse(
+        child_id=child_id,
         server_time=now_iso,
         clock_skew_sec=skew_sec,
         policy_version=latest_version,

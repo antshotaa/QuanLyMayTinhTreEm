@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from server.database import get_connection
 from fastapi import HTTPException
 from server.auth import create_agent_token, create_refresh_token
+from server.policy import sign_policy_data
 import sqlite3
 import uuid
 
@@ -20,6 +21,7 @@ class EnrollRequest(BaseModel):
 
 class EnrollResponse(BaseModel):
     device_id: str
+    child_id: str = ""
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
@@ -158,15 +160,26 @@ def enroll(request: EnrollRequest) -> EnrollResponse:
                     )
                 )
 
+                initial_sig = sign_policy_data(
+                    device_id=device_id,
+                    policy_version=1,
+                    daily_limit_minutes=120,
+                    weekend_limit_minutes=120,
+                    blocked_apps=[],
+                    blocked_domains=[],
+                    schedule=[],
+                    updated_at=now_text,
+                )
                 conn.execute(
                     """
                     INSERT INTO policy (
-                        device_id, daily_limit_minutes,
-                        blocked_apps, updated_at
+                        device_id, daily_limit_minutes, weekend_limit_minutes,
+                        blocked_apps, blocked_domains, schedule,
+                        policy_version, signature, updated_at
                     )
-                    VALUES (?, 120, '[]', ?)
+                    VALUES (?, 120, 120, '[]', '[]', '[]', 1, ?, ?)
                     """,
-                    (device_id, now_text)
+                    (device_id, initial_sig, now_text)
                 )
 
             conn.execute(
@@ -180,6 +193,7 @@ def enroll(request: EnrollRequest) -> EnrollResponse:
             refresh_token = create_refresh_token(conn, parent_id=parent_id, device_id=device_id)
             return EnrollResponse(
                 device_id=device_id,
+                child_id=child_id,
                 access_token=access_token,
                 refresh_token=refresh_token,
             )
