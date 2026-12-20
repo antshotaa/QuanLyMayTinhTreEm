@@ -24,7 +24,13 @@ def seed_demo_data() -> dict:
     register(
         LoginRequest(username=DEMO_CHILD_VIEW_USER, password=DEMO_CHILD_VIEW_PASS),
         role="child-view",
+        linked_child_id=DEMO_CHILD_ID,
     )
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE users SET linked_child_id = ? WHERE username = ?",
+            (DEMO_CHILD_ID, DEMO_CHILD_VIEW_USER),
+        )
 
     with get_connection() as conn:
         parent_row = conn.execute(
@@ -61,6 +67,11 @@ def seed_demo_data() -> dict:
 
     # Always ensure an HMAC-signed policy exists for the demo device
     if existing_events == 0:
+        # Default 7x48 schedule: allow 07:00-21:00 (slots 14..41), block overnight
+        default_schedule = [
+            [1 if 14 <= slot < 42 else 0 for slot in range(48)]
+            for _ in range(7)
+        ]
         policy = save_policy(
             DEMO_DEVICE_ID,
             PolicyPayload(
@@ -68,7 +79,7 @@ def seed_demo_data() -> dict:
                 weekend_limit_minutes=120,
                 blocked_apps=["game.exe", "robloxplayerbeta.exe"],
                 blocked_domains=["facebook.com", "tiktok.com", "sim-restricted-01.example"],
-                schedule=[],
+                schedule=default_schedule,
             ),
         )
         with get_connection() as conn:

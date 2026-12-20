@@ -6,8 +6,12 @@ from server.database import get_connection
 import sqlite3
 import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+SESSION_COOKIE_NAME = "ogk_session"
+CSRF_COOKIE_NAME = "ogk_csrf"
+CSRF_HEADER_NAME = "x-csrf-token"
 
 class LoginRequest(BaseModel):
     username: str
@@ -81,7 +85,7 @@ def login(request: LoginRequest):
         )
         return None
 
-def register(data: LoginRequest, role: str = "parent"):
+def register(data: LoginRequest, role: str = "parent", linked_child_id: str | None = None):
     if len(data.password) < 10 or role not in ("parent", "child-view", "admin"):
         return False
     hashed = hash_password(data.password)
@@ -89,10 +93,10 @@ def register(data: LoginRequest, role: str = "parent"):
         with get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO users (username, password, role)
-                VALUES (?, ?, ?)
+                INSERT INTO users (username, password, role, linked_child_id)
+                VALUES (?, ?, ?, ?)
                 """,
-                (data.username, hashed, role),
+                (data.username, hashed, role, linked_child_id),
             )
         return True
     except sqlite3.IntegrityError:
@@ -113,13 +117,13 @@ def insert_token(conn, user_id: int, token_type: str, lifetime: timedelta, devic
     return token
 
 
-def create_token(user_id: int):
+def create_token(user_id: int, lifetime: timedelta = timedelta(hours=12)):
     with get_connection() as conn:
         return insert_token(
             conn=conn,
             user_id=user_id,
             token_type="parent_access",
-            lifetime=timedelta(minutes=15),
+            lifetime=lifetime,
         )
 
 def create_agent_token(conn, parent_id: int, device_id: str):
@@ -202,25 +206,53 @@ def verify_token(token: str, type: str):
 
 bearer = HTTPBearer(auto_error=False)
 
+def get_user_record(user_id: int) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, username, role, linked_child_id FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _extract_user_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> tuple[str | None, bool]:
+    if credentials is not None and credentials.credentials:
+        return credentials.credentials, False
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_token:
+        return cookie_token, True
+    return None, False
+
+
+def _enforce_csrf_if_cookie(request: Request, used_cookie: bool):
+    if not used_cookie:
+        return
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME, "")
+    csrf_header = request.headers.get(CSRF_HEADER_NAME, "")
+    if not csrf_cookie or not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
+        raise HTTPException(403, "Invalid or missing CSRF token")
+
+
 def get_current_parent(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer)
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
 ):
-    if credentials is None:
+    token, used_cookie = _extract_user_token(request, credentials)
+    if not token:
         raise HTTPException(401, "Missing token")
 
-    payload = verify_token(
-        credentials.credentials,
-        "parent_access"
-    )
+    _enforce_csrf_if_cookie(request, used_cookie)
 
+    payload = verify_token(token, "parent_access")
     if payload is None:
         raise HTTPException(401, "Invalid parent token")
 
-    with get_connection() as conn:
-        user = conn.execute(
-            "SELECT role FROM users WHERE id = ?",
-            (payload["user_id"],),
-        ).fetchone()
+    user = get_user_record(payload["user_id"])
     if user is not None and user["role"] == "child-view":
         raise HTTPException(403, "Insufficient permissions for child-view role")
 
@@ -228,16 +260,34 @@ def get_current_parent(
 
 
 def get_current_viewer(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer)
-):
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+) -> dict:
     """Allow parent, child-view, and admin roles for read-only transparency endpoints."""
-    if credentials is None:
+    token, used_cookie = _extract_user_token(request, credentials)
+    if not token:
         raise HTTPException(401, "Missing token")
 
-    payload = verify_token(credentials.credentials, "parent_access")
+    _enforce_csrf_if_cookie(request, used_cookie)
+
+    payload = verify_token(token, "parent_access")
     if payload is None:
         raise HTTPException(401, "Invalid token")
-    return payload["user_id"]
+
+    user = get_user_record(payload["user_id"])
+    if user is None:
+        return {
+            "user_id": payload["user_id"],
+            "username": "",
+            "role": "parent",
+            "linked_child_id": None,
+        }
+    return {
+        "user_id": user["id"],
+        "username": user["username"],
+        "role": user["role"],
+        "linked_child_id": user["linked_child_id"],
+    }
 
 
 def get_current_agent(

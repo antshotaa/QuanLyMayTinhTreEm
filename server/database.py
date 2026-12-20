@@ -32,6 +32,7 @@ def init_db():
             "role": "TEXT NOT NULL DEFAULT 'parent'",
             "failed_attempts": "INTEGER NOT NULL DEFAULT 0",
             "locked_until": "TEXT",
+            "linked_child_id": "TEXT",
         }
         for col_name, col_def in user_migrations.items():
             if col_name not in existing_user_cols:
@@ -45,8 +46,22 @@ def init_db():
                 event_type TEXT NOT NULL,
                 subject TEXT NOT NULL,
                 duration_sec INTEGER NOT NULL DEFAULT 0,
-                policy_id TEXT NOT NULL
+                policy_id TEXT NOT NULL,
+                event_id TEXT
             )
+            """
+        )
+        existing_event_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(events)").fetchall()
+        }
+        if "event_id" not in existing_event_cols:
+            conn.execute("ALTER TABLE events ADD COLUMN event_id TEXT")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id
+            ON events(event_id)
+            WHERE event_id IS NOT NULL
             """
         )
         conn.execute(

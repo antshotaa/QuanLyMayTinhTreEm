@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from pydantic import BaseModel
@@ -25,19 +26,31 @@ class Event(BaseModel):
     subject: str # ứng dụng/web liên quan tới sự kiện
     duration_sec: int # thời lượng sự kiện
     policy_id: str # chính sách đang áp dụng tại thời điểm sự kiện diễn ra
+    event_id: str | None = None # khóa chống trùng (idempotency key) cho đồng bộ ngoại tuyến
 
 def to_vn_time(dt: datetime):
     if dt.tzinfo is None:
         return dt.replace(tzinfo=VN_TZ)
     return dt.astimezone(VN_TZ)
 
+def is_duplicate_event(event: Event) -> bool:
+    if not event.event_id:
+        return False
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM events WHERE event_id = ?",
+            (event.event_id,),
+        ).fetchone()
+    return row is not None
+
+
 def save_event_log(event: Event):
     ts_vn = to_vn_time(event.ts).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
-            INSERT INTO events (ts, device_id, child_id, event_type, subject, duration_sec, policy_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO events (ts, device_id, child_id, event_type, subject, duration_sec, policy_id, event_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 ts_vn,
@@ -47,6 +60,7 @@ def save_event_log(event: Event):
                 event.subject,
                 event.duration_sec,
                 event.policy_id,
+                event.event_id,
             ),
         )
         conn.commit()
@@ -224,22 +238,28 @@ def process_override_granted(event: Event):
         conn.commit()
     increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
-def process_event(event: Event):
-    if event.type == "app_start":
-        process_app_start(event)
-    elif event.type == "app_stop":
-        process_app_stop(event)
-    elif event.type == "domain_query":
-        process_domain_query(event)
-    elif event.type == "blocked_app":
-        process_blocked_app(event)
-    elif event.type == "blocked_domain":
-        process_blocked_domain(event)
-    elif event.type == "quota_warning":
-        process_quota_warning(event)
-    elif event.type == "locked":
-        process_locked(event)
-    elif event.type == "unlock_request":
-        process_unlock_request(event)
-    elif event.type == "override_granted":
-        process_override_granted(event)
+def process_event(event: Event) -> bool:
+    if is_duplicate_event(event):
+        return False
+    try:
+        if event.type == "app_start":
+            process_app_start(event)
+        elif event.type == "app_stop":
+            process_app_stop(event)
+        elif event.type == "domain_query":
+            process_domain_query(event)
+        elif event.type == "blocked_app":
+            process_blocked_app(event)
+        elif event.type == "blocked_domain":
+            process_blocked_domain(event)
+        elif event.type == "quota_warning":
+            process_quota_warning(event)
+        elif event.type == "locked":
+            process_locked(event)
+        elif event.type == "unlock_request":
+            process_unlock_request(event)
+        elif event.type == "override_granted":
+            process_override_granted(event)
+        return True
+    except sqlite3.IntegrityError:
+        return False

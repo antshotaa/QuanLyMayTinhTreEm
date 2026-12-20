@@ -1,15 +1,24 @@
+from collections import defaultdict, deque
+import csv
 from datetime import datetime, timedelta, timezone
+import io
 import json
+import secrets
+import time
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from server.auth import (
+    CSRF_COOKIE_NAME,
     LoginRequest,
+    SESSION_COOKIE_NAME,
     create_token,
     get_current_agent,
     get_current_parent,
     get_current_viewer,
+    get_user_record,
     login,
     refresh_agent_tokens,
     register,
@@ -28,6 +37,33 @@ from server.events import Event, process_event
 from server.policy import PolicyPayload, PolicyResponse, get_policy, save_policy
 
 router = APIRouter()
+
+
+class SimpleIPRateLimiter:
+    """In-memory sliding-window IP rate limiter for auth and write endpoints (F5)."""
+
+    def __init__(self, max_requests: int = 30, window_seconds: int = 60):
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def check(self, key: str):
+        now = time.monotonic()
+        bucket = self._hits[key]
+        while bucket and now - bucket[0] > self.window_seconds:
+            bucket.popleft()
+        if len(bucket) >= self.max_requests:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many requests from this IP, please try again later",
+            )
+        bucket.append(now)
+
+    def reset(self):
+        self._hits.clear()
+
+
+auth_rate_limiter = SimpleIPRateLimiter(max_requests=30, window_seconds=60)
 
 
 class AgentConnectionManager:
@@ -61,6 +97,7 @@ ws_manager = AgentConnectionManager()
 
 class EventBatchResponse(BaseModel):
     accepted: int
+    duplicates_skipped: int = 0
     status: str = "ok"
 
 
@@ -83,6 +120,23 @@ def check_device_owner(device_id: str, user_id: int) -> str:
             detail="You do not own this device",
         )
     return row["child_id"]
+
+
+def check_device_viewer(device_id: str, viewer: dict) -> str:
+    """Query-level ownership check supporting parent/admin and linked child-view (F5 anti-IDOR)."""
+    if viewer.get("role") == "child-view":
+        linked_child = viewer.get("linked_child_id")
+        if not linked_child:
+            raise HTTPException(status_code=403, detail="No child profile linked to this account")
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT child_id FROM devices WHERE device_id = ? AND child_id = ?",
+                (device_id, linked_child),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=403, detail="You cannot view this device")
+        return row["child_id"]
+    return check_device_owner(device_id, viewer["user_id"])
 
 
 def record_audit_log(
@@ -123,19 +177,25 @@ async def receive_events(
         child_id = check_device_owner(event.device_id, current_agent["user_id"])
         if child_id != event.child_id:
             raise HTTPException(403, "Invalid child for device")
-    for event in events:
-        process_event(event)
 
-    return EventBatchResponse(accepted=len(events))
+    accepted = 0
+    skipped = 0
+    for event in events:
+        if process_event(event):
+            accepted += 1
+        else:
+            skipped += 1
+
+    return EventBatchResponse(accepted=accepted, duplicates_skipped=skipped)
 
 
 @router.get("/stats/daily")
 async def get_daily_stats(
     device_id: str,
     stat_date: str,
-    current_user: int = Depends(get_current_parent),
+    viewer: dict = Depends(get_current_viewer),
 ):
-    check_device_owner(device_id, current_user)
+    check_device_viewer(device_id, viewer)
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT * FROM daily_stats WHERE device_id = ? AND stat_date = ?",
@@ -148,18 +208,64 @@ async def get_daily_stats(
 class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    username: str = ""
+    role: str = "parent"
+    linked_child_id: str | None = None
 
 
 @router.post("/auth", response_model=AuthResponse)
-async def authentication(request: LoginRequest) -> AuthResponse:
-    user_id = login(request)
+async def authentication(
+    body: LoginRequest,
+    request: Request,
+    response: Response,
+) -> AuthResponse:
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"auth:{client_ip}")
+
+    user_id = login(body)
     if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
+            detail="Invalid username or password (or account temporarily locked)",
         )
-    token = create_token(user_id)
-    return AuthResponse(access_token=token)
+    token = create_token(user_id, lifetime=timedelta(hours=12))
+    user = get_user_record(user_id) or {"username": body.username, "role": "parent", "linked_child_id": None}
+
+    is_https = request.url.scheme == "https"
+    csrf_token = secrets.token_urlsafe(24)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        max_age=12 * 3600,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=is_https,
+        samesite="lax",
+        max_age=12 * 3600,
+        path="/",
+    )
+    return AuthResponse(
+        access_token=token,
+        username=user["username"],
+        role=user["role"],
+        linked_child_id=user["linked_child_id"],
+    )
+
+
+@router.get("/auth/me")
+async def get_current_session(viewer: dict = Depends(get_current_viewer)):
+    return {
+        "username": viewer["username"],
+        "role": viewer["role"],
+        "linked_child_id": viewer["linked_child_id"],
+    }
 
 
 class RefreshRequest(BaseModel):
@@ -191,13 +297,37 @@ class RegisterResponse(BaseModel):
     response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def register_user(request: LoginRequest) -> RegisterResponse:
-    if not register(request):
+async def register_user(body: LoginRequest, request: Request) -> RegisterResponse:
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"reg:{client_ip}")
+    if len(body.password) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 10 characters",
+        )
+    if not register(body):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Username already exists",
         )
     return RegisterResponse()
+
+
+@router.post("/auth/logout")
+async def logout(
+    request: Request,
+    response: Response,
+    viewer: dict = Depends(get_current_viewer),
+):
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        revoke_token(auth_header[7:].strip())
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_token:
+        revoke_token(cookie_token)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(CSRF_COOKIE_NAME, path="/")
+    return {"status": "logged_out"}
 
 
 class CreateChildRequest(BaseModel):
@@ -224,6 +354,77 @@ async def create_child(
             (child_id, current_user),
         )
     return {"child_id": child_id, "parent_id": current_user}
+
+
+@router.post("/children/{child_id}/viewer-account", status_code=status.HTTP_201_CREATED)
+async def create_child_viewer_account(
+    child_id: str,
+    body: LoginRequest,
+    current_user: int = Depends(get_current_parent),
+):
+    with get_connection() as conn:
+        child = conn.execute(
+            "SELECT child_id FROM children WHERE child_id = ? AND parent_id = ?",
+            (child_id, current_user),
+        ).fetchone()
+    if child is None:
+        raise HTTPException(status_code=404, detail="Child not found")
+    if len(body.password) < 10:
+        raise HTTPException(status_code=400, detail="Password must be at least 10 characters")
+    if not register(body, role="child-view", linked_child_id=child_id):
+        raise HTTPException(status_code=409, detail="Username already exists")
+    return {"username": body.username, "role": "child-view", "linked_child_id": child_id}
+
+
+@router.get("/children")
+async def list_children(viewer: dict = Depends(get_current_viewer)):
+    with get_connection() as conn:
+        if viewer["role"] == "child-view":
+            linked = viewer.get("linked_child_id")
+            if not linked:
+                return {"children": [], "devices": [], "role": "child-view"}
+            devices = conn.execute(
+                """
+                SELECT d.device_id, d.child_id, COALESCE(ds.is_locked, 0) AS is_locked,
+                       COALESCE(ds.reason, '') AS reason,
+                       COALESCE(hb.updated_at, '') AS last_heartbeat_at
+                FROM devices d
+                LEFT JOIN device_state ds ON d.device_id = ds.device_id
+                LEFT JOIN device_heartbeats hb ON d.device_id = hb.device_id
+                WHERE d.child_id = ?
+                ORDER BY d.device_id
+                """,
+                (linked,),
+            ).fetchall()
+            return {
+                "children": [linked],
+                "devices": [dict(row) for row in devices],
+                "role": "child-view",
+            }
+
+        children = conn.execute(
+            "SELECT child_id FROM children WHERE parent_id = ? ORDER BY child_id",
+            (viewer["user_id"],),
+        ).fetchall()
+        devices = conn.execute(
+            """
+            SELECT d.device_id, d.child_id, COALESCE(ds.is_locked, 0) AS is_locked,
+                   COALESCE(ds.reason, '') AS reason,
+                   COALESCE(hb.updated_at, '') AS last_heartbeat_at
+            FROM devices d
+            JOIN children c ON d.child_id = c.child_id
+            LEFT JOIN device_state ds ON d.device_id = ds.device_id
+            LEFT JOIN device_heartbeats hb ON d.device_id = hb.device_id
+            WHERE c.parent_id = ?
+            ORDER BY d.child_id, d.device_id
+            """,
+            (viewer["user_id"],),
+        ).fetchall()
+    return {
+        "children": [row["child_id"] for row in children],
+        "devices": [dict(row) for row in devices],
+        "role": viewer["role"],
+    }
 
 
 @router.post(
@@ -276,9 +477,9 @@ async def update_policy(
 @router.get("/policy/{device_id}", response_model=PolicyResponse)
 async def read_policy(
     device_id: str,
-    current_user: int = Depends(get_current_parent),
+    viewer: dict = Depends(get_current_viewer),
 ) -> PolicyResponse:
-    check_device_owner(device_id, current_user)
+    check_device_viewer(device_id, viewer)
     policy = get_policy(device_id)
     if policy is None:
         raise HTTPException(
@@ -497,11 +698,11 @@ async def send_emergency_command(
 async def read_audit_logs(
     device_id: str | None = None,
     limit: int = 50,
-    current_user: int = Depends(get_current_parent),
+    viewer: dict = Depends(get_current_viewer),
 ):
     safe_limit = max(1, min(limit, 200))
     if device_id is not None:
-        check_device_owner(device_id, current_user)
+        check_device_viewer(device_id, viewer)
         with get_connection() as conn:
             rows = conn.execute(
                 """
@@ -512,6 +713,21 @@ async def read_audit_logs(
                 """,
                 (device_id, safe_limit),
             ).fetchall()
+    elif viewer["role"] == "child-view":
+        linked = viewer.get("linked_child_id")
+        if not linked:
+            return []
+        with get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.* FROM audit_logs a
+                WHERE a.target_id = ?
+                   OR a.target_id IN (SELECT device_id FROM devices WHERE child_id = ?)
+                ORDER BY a.id DESC
+                LIMIT ?
+                """,
+                (linked, linked, safe_limit),
+            ).fetchall()
     else:
         with get_connection() as conn:
             rows = conn.execute(
@@ -521,55 +737,23 @@ async def read_audit_logs(
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (current_user, safe_limit),
+                (viewer["user_id"], safe_limit),
             ).fetchall()
     return [dict(r) for r in rows]
-
-
-@router.post("/auth/logout")
-async def logout(request: Request, current_user: int = Depends(get_current_viewer)):
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        revoke_token(auth_header[7:].strip())
-    return {"status": "logged_out"}
-
-
-@router.get("/children")
-async def list_children(current_user: int = Depends(get_current_viewer)):
-    with get_connection() as conn:
-        children = conn.execute(
-            "SELECT child_id FROM children WHERE parent_id = ? ORDER BY child_id",
-            (current_user,),
-        ).fetchall()
-        devices = conn.execute(
-            """
-            SELECT d.device_id, d.child_id, COALESCE(ds.is_locked, 0) AS is_locked,
-                   COALESCE(ds.reason, '') AS reason,
-                   COALESCE(hb.updated_at, '') AS last_heartbeat_at
-            FROM devices d
-            JOIN children c ON d.child_id = c.child_id
-            LEFT JOIN device_state ds ON d.device_id = ds.device_id
-            LEFT JOIN device_heartbeats hb ON d.device_id = hb.device_id
-            WHERE c.parent_id = ?
-            ORDER BY d.child_id, d.device_id
-            """,
-            (current_user,),
-        ).fetchall()
-    return {
-        "children": [row["child_id"] for row in children],
-        "devices": [dict(row) for row in devices],
-    }
 
 
 @router.get("/reports/summary")
 async def get_reports_summary(
     device_id: str,
     days: int = 7,
-    current_user: int = Depends(get_current_viewer),
+    viewer: dict = Depends(get_current_viewer),
 ):
-    check_device_owner(device_id, current_user)
+    check_device_viewer(device_id, viewer)
     safe_days = max(1, min(days, 90))
-    since_date = (datetime.now(timezone.utc) - timedelta(days=safe_days - 1)).date().isoformat()
+    vn_today = (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+    today_str = vn_today.isoformat()
+    since_date = (vn_today - timedelta(days=safe_days - 1)).isoformat()
+
     with get_connection() as conn:
         top_apps = conn.execute(
             """
@@ -579,6 +763,29 @@ async def get_reports_summary(
             GROUP BY subject
             ORDER BY total_sec DESC, launches DESC
             LIMIT 10
+            """,
+            (device_id, since_date),
+        ).fetchall()
+        today_apps = conn.execute(
+            """
+            SELECT subject, SUM(duration_sec) AS total_sec, SUM(count) AS launches
+            FROM daily_stats
+            WHERE device_id = ? AND stat_date = ? AND event_type = 'app_stop'
+            GROUP BY subject
+            ORDER BY total_sec DESC
+            LIMIT 10
+            """,
+            (device_id, today_str),
+        ).fetchall()
+        weekly_rows = conn.execute(
+            """
+            SELECT stat_date,
+                   SUM(CASE WHEN event_type = 'app_stop' THEN duration_sec ELSE 0 END) AS total_sec,
+                   SUM(CASE WHEN event_type IN ('blocked_app', 'blocked_domain') THEN count ELSE 0 END) AS blocked_count
+            FROM daily_stats
+            WHERE device_id = ? AND stat_date >= ?
+            GROUP BY stat_date
+            ORDER BY stat_date ASC
             """,
             (device_id, since_date),
         ).fetchall()
@@ -612,14 +819,68 @@ async def get_reports_summary(
             """,
             (device_id,),
         ).fetchall()
+
+    weekly_map = {r["stat_date"]: dict(r) for r in weekly_rows}
+    daily_series = []
+    for offset in range(safe_days - 1, -1, -1):
+        d = (vn_today - timedelta(days=offset)).isoformat()
+        entry = weekly_map.get(d, {"stat_date": d, "total_sec": 0, "blocked_count": 0})
+        daily_series.append(
+            {
+                "date": d,
+                "total_sec": int(entry["total_sec"] or 0),
+                "blocked_count": int(entry["blocked_count"] or 0),
+            }
+        )
+
+    today_total_sec = sum(int(r["total_sec"] or 0) for r in today_apps)
     return {
         "device_id": device_id,
+        "today_date": today_str,
         "since_date": since_date,
+        "today_total_sec": today_total_sec,
+        "today_apps": [dict(r) for r in today_apps],
+        "daily_series": daily_series,
         "top_apps": [dict(r) for r in top_apps],
         "top_domains": [dict(r) for r in top_domains],
         "blocked_counts": {r["event_type"]: r["total"] for r in blocked},
         "unlock_requests": [dict(r) for r in requests],
     }
+
+
+@router.get("/reports/export.csv")
+async def export_weekly_csv(
+    device_id: str,
+    days: int = 7,
+    viewer: dict = Depends(get_current_viewer),
+):
+    check_device_viewer(device_id, viewer)
+    safe_days = max(1, min(days, 90))
+    vn_today = (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+    since_date = (vn_today - timedelta(days=safe_days - 1)).isoformat()
+
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT stat_date, event_type, subject, count, duration_sec
+            FROM daily_stats
+            WHERE device_id = ? AND stat_date >= ?
+            ORDER BY stat_date DESC, event_type, subject
+            """,
+            (device_id, since_date),
+        ).fetchall()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["date", "event_type", "subject", "count", "duration_sec"])
+    for r in rows:
+        writer.writerow([r["stat_date"], r["event_type"], r["subject"], r["count"], r["duration_sec"]])
+
+    return PlainTextResponse(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="ogk-report-{device_id}.csv"'},
+    )
 
 
 class UnlockDecisionRequest(BaseModel):
@@ -761,7 +1022,6 @@ async def agent_websocket(websocket: WebSocket):
     device_id = payload["device_id"]
     await ws_manager.connect(device_id, websocket)
     try:
-        # Flush any queued unacked commands immediately upon connect
         now_iso = datetime.now(timezone.utc).isoformat()
         with get_connection() as conn:
             pending = conn.execute(
