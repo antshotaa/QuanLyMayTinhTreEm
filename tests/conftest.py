@@ -12,6 +12,9 @@ def conn():
 
 @pytest.fixture(autouse=True)
 def isolated_database(tmp_path, monkeypatch):
+    from server.routes import auth_rate_limiter
+
+    auth_rate_limiter.reset()
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "test_events.db")
     database.init_db()
 
