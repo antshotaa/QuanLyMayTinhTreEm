@@ -189,7 +189,7 @@ class AgentAPIClient:
         limit = batch_size or settings.event_batch_size
         with get_connection() as conn:
             rows = conn.execute(
-                "SELECT id, payload FROM event_queue ORDER BY id ASC LIMIT ?",
+                "SELECT id, event_id, payload FROM event_queue ORDER BY id ASC LIMIT ?",
                 (limit,),
             ).fetchall()
 
@@ -197,7 +197,11 @@ class AgentAPIClient:
             return 0
 
         ids = [row["id"] for row in rows]
-        events = [json.loads(row["payload"]) for row in rows]
+        events = []
+        for row in rows:
+            ev = json.loads(row["payload"])
+            ev.setdefault("event_id", row["event_id"])
+            events.append(ev)
         try:
             self.send_events(events)
         except APIClientError:
