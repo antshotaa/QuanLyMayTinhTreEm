@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenGuard Kids — Bảng điều khiển gia đình</title>
+  <style>
+    :root {
+      --bg: #f4f7f9;
+      --card: #ffffff;
+      --primary: #1b4965;
+      --accent: #2d6a4f;
+      --danger: #b5173b;
+      --text: #1f2933;
+      --muted: #616e7c;
+      --border: #d9e2ec;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--primary);
+      color: #fff;
+      padding: 14px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; }
+    header small { opacity: 0.85; font-size: 0.85rem; }
+    main { max-width: 1080px; margin: 18px auto; padding: 0 14px 40px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    }
+    .card h2 { margin-top: 0; font-size: 1.05rem; color: var(--primary); }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
+    input, select, textarea {
+      width: 100%;
+      padding: 8px 10px;
+      margin-top: 4px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.95rem;
+    }
+    button {
+      margin-top: 10px;
+      padding: 9px 14px;
+      border: none;
+      border-radius: 6px;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: var(--accent); }
+    button.danger { background: var(--danger); }
+    button.outline {
+      background: transparent;
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.5);
+      margin-top: 0;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .tabs button { margin-top: 0; background: #d9e2ec; color: var(--text); }
+    .tabs button.active { background: var(--primary); color: #fff; }
+    ul { padding-left: 18px; margin: 6px 0; }
+    .hidden { display: none; }
+    .status-msg { margin-top: 8px; font-size: 0.9rem; color: var(--accent); }
+    .error-msg { margin-top: 8px; font-size: 0.9rem; color: var(--danger); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>OpenGuard Kids</h1>
+      <small>Công cụ đồng hành cùng con — Minh bạch hai chiều</small>
+    </div>
+    <div class="row">
+      <button id="logoutBtn" class="outline hidden" type="button">Đăng xuất</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="authSection" class="card" style="max-width: 420px; margin: 24px auto;">
+      <h2>Đăng nhập / Đăng ký phụ huynh</h2>
+      <label for="usernameInput">Tên đăng nhập</label>
+      <input id="usernameInput" type="text" placeholder="parent_demo" />
+      <label for="passwordInput">Mật khẩu (tối thiểu 10 ký tự)</label>
+      <input id="passwordInput" type="password" placeholder="••••••••••" />
+      <div class="row">
+        <button id="loginBtn" type="button">Đăng nhập</button>
+        <button id="registerBtn" class="secondary" type="button">Đăng ký</button>
+      </div>
+      <div id="authMessage" class="status-msg"></div>
+    </section>
+
+    <section id="appSection" class="hidden">
+      <div class="tabs">
+        <button id="tabParent" class="active" type="button">Góc Phụ huynh</button>
+        <button id="tabChild" type="button">Hôm nay em đã dùng gì (Trẻ xem)</button>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="row" style="justify-content: space-between;">
+          <div style="flex: 1; min-width: 220px;">
+            <label for="deviceSelect" style="margin-top: 0;">Chọn thiết bị</label>
+            <select id="deviceSelect"></select>
+          </div>
+          <button id="refreshAllBtn" type="button">Làm mới dữ liệu</button>
+        </div>
+        <div id="globalMessage" class="status-msg"></div>
+      </div>
+
+      <div id="parentView" class="grid">
+        <div class="card">
+          <h2>1. Ghép đôi thiết bị mới</h2>
+          <label for="newChildId">Mã hồ sơ trẻ</label>
+          <input id="newChildId" type="text" placeholder="be_an_01" />
+          <button id="createChildBtn" type="button">Tạo hồ sơ trẻ</button>
+          <label for="pairChildSelect">Chọn trẻ để lấy mã 8 ký tự</label>
+          <select id="pairChildSelect"></select>
+          <button id="pairCodeBtn" class="secondary" type="button">Tạo mã ghép đôi (10 phút)</button>
+          <div id="pairingResult" class="status-msg"></div>
+        </div>
+
+        <div class="card">
+          <h2>2. Lệnh khẩn cấp (WebSocket)</h2>
+          <p style="font-size: 0.9rem; color: var(--muted);">
+            Áp dụng tức thời xuống máy của trẻ (khóa/mở khóa hoặc thưởng thêm giờ).
+          </p>
+          <div class="row">
+            <button id="cmdLockBtn" class="danger" type="button">Khóa máy ngay</button>
+            <button id="cmdUnlockBtn" class="secondary" type="button">Mở khóa</button>
+            <button id="cmdAdd15Btn" type="button">Cộng thêm 15 phút</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>3. Cấu hình chính sách</h2>
+          <label for="dailyLimit">Hạn mức ngày thường (phút)</label>
+          <input id="dailyLimit" type="number" min="5" max="1440" value="120" />
+          <label for="weekendLimit">Hạn mức cuối tuần (phút)</label>
+          <input id="weekendLimit" type="number" min="5" max="1440" value="120" />
+          <label for="blockedApps">Ứng dụng bị chặn (mỗi dòng 1 tên, ví dụ: game.exe)</label>
+          <textarea id="blockedApps" rows="3"></textarea>
+          <label for="blockedDomains">Tên miền bị chặn (mỗi dòng 1 tên miền)</label>
+          <textarea id="blockedDomains" rows="3"></textarea>
+          <button id="savePolicyBtn" type="button">Lưu & đồng bộ chính sách</button>
+        </div>
+
+        <div class="card">
+          <h2>4. Yêu cầu từ trẻ</h2>
+          <ul id="unlockRequestsList"></ul>
+        </div>
+
+        <div class="card">
+          <h2>5. Quyền riêng tư & Dữ liệu</h2>
+          <p style="font-size: 0.9rem; color: var(--muted);">
+            Dữ liệu được tự động xóa sau 90 ngày. Phụ huynh có thể xóa toàn bộ dữ liệu hoạt động của trẻ ngay lập tức.
+          </p>
+          <button id="deleteChildDataBtn" class="danger" type="button">Xóa toàn bộ dữ liệu của con tôi</button>
+        </div>
+      </div>
+
+      <div id="sharedStats" class="grid" style="margin-top: 16px;">
+        <div class="card">
+          <h2>Top 10 ứng dụng (7 ngày)</h2>
+          <ul id="topAppsList"></ul>
+        </div>
+        <div class="card">
+          <h2>Top 10 tên miền (7 ngày)</h2>
+          <ul id="topDomainsList"></ul>
+        </div>
+        <div class="card">
+          <h2>Số lần bị chặn (7 ngày)</h2>
+          <ul id="blockedCountsList"></ul>
+        </div>
+        <div class="card">
+          <h2>Nhật ký thay đổi luật (Minh bạch hai chiều)</h2>
+          <table>
+            <thead>
+              <tr><th>Thời gian</th><th>Hành động</th><th>Chi tiết</th></tr>
+            </thead>
+            <tbody id="auditTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const TOKEN_KEY = "ogk_parent_token";
+    const $ = (id) => document.getElementById(id);
+
+    function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
+    function setToken(tok) {
+      if (tok) localStorage.setItem(TOKEN_KEY, tok);
+      else localStorage.removeItem(TOKEN_KEY);
+    }
+
+    async function apiFetch(path, options = {}) {
+      const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
+      const token = getToken();
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const resp = await fetch(path, Object.assign({}, options, { headers }));
+      const text = await resp.text();
+      const data = text ? JSON.parse(text) : {};
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      return data;
+    }
+
+    function setMsg(id, msg, isError = false) {
+      const el = $(id);
+      el.className = isError ? "error-msg" : "status-msg";
+      el.textContent = msg;
+    }
+
+    function renderList(elId, items, formatter) {
+      const ul = $(elId);
+      ul.replaceChildren();
+      if (!items.length) {
+        const li = document.createElement("li");
+        li.textContent = "Chưa có dữ liệu.";
+        ul.appendChild(li);
+        return;
+      }
+      for (const item of items) {
+        const li = document.createElement("li");
+        formatter(li, item);
+        ul.appendChild(li);
+      }
+    }
+
+    async function loadDashboardData() {
+      const data = await apiFetch("/children");
+      const devSel = $("deviceSelect");
+      const childSel = $("pairChildSelect");
+      const prevDev = devSel.value;
+      devSel.replaceChildren();
+      childSel.replaceChildren();
+
+      for (const cid of data.children) {
+        const opt = document.createElement("option");
+        opt.value = cid;
+        opt.textContent = cid;
+        childSel.appendChild(opt);
+      }
+      for (const dev of data.devices) {
+        const opt = document.createElement("option");
+        opt.value = dev.device_id;
+        opt.textContent = `${dev.child_id} — ${dev.device_id.slice(0, 8)}...`;
+        devSel.appendChild(opt);
+      }
+      if (prevDev && data.devices.some((d) => d.device_id === prevDev)) {
+        devSel.value = prevDev;
+      }
+      if (devSel.value) {
+        await loadDeviceDetails(devSel.value);
+      }
+    }
+
+    async function loadDeviceDetails(deviceId) {
+      const [policy, summary, audits] = await Promise.all([
+        apiFetch(`/policy/${encodeURIComponent(deviceId)}`),
+        apiFetch(`/reports/summary?device_id=${encodeURIComponent(deviceId)}&days=7`),
+        apiFetch(`/audit?device_id=${encodeURIComponent(deviceId)}&limit=15`),
+      ]);
+      $("dailyLimit").value = policy.daily_limit_minutes;
+      $("weekendLimit").value = policy.weekend_limit_minutes;
+      $("blockedApps").value = (policy.blocked_apps || []).join("\n");
+      $("blockedDomains").value = (policy.blocked_domains || []).join("\n");
+
+      renderList("topAppsList", summary.top_apps || [], (li, item) => {
+        li.textContent = `${item.subject}: ${Math.round((item.total_sec || 0) / 60)} phút (${item.launches} lần)`;
+      });
+      renderList("topDomainsList", summary.top_domains || [], (li, item) => {
+        li.textContent = `${item.subject}: ${item.queries} lượt`;
+      });
+      const b = summary.blocked_counts || {};
+      renderList("blockedCountsList", Object.entries(b), (li, [k, v]) => {
+        li.textContent = `${k}: ${v} lần`;
+      });
+      renderList("unlockRequestsList", summary.unlock_requests || [], (li, req) => {
+        li.textContent = `[${req.status}] ${req.reason} `;
+        if (req.status === "Pending") {
+          const approve = document.createElement("button");
+          approve.textContent = "Duyệt +15p";
+          approve.className = "secondary";
+          approve.style.marginLeft = "6px";
+          approve.onclick = async () => {
+            await apiFetch(`/unlock-requests/${req.id}/decision`, {
+              method: "POST",
+              body: JSON.stringify({ decision: "Approved", minutes: 15 }),
+            });
+            await loadDeviceDetails(deviceId);
+          };
+          li.appendChild(approve);
+        }
+      });
+
+      const tbody = $("auditTableBody");
+      tbody.replaceChildren();
+      for (const row of audits) {
+        const tr = document.createElement("tr");
+        const c1 = document.createElement("td");
+        c1.textContent = (row.created_at || "").slice(0, 19).replace("T", " ");
+        const c2 = document.createElement("td");
+        c2.textContent = row.action;
+        const c3 = document.createElement("td");
+        c3.textContent = row.target_id;
+        tr.append(c1, c2, c3);
+        tbody.appendChild(tr);
+      }
+    }
+
+    function updateAuthUI() {
+      const signedIn = Boolean(getToken());
+      $("authSection").classList.toggle("hidden", signedIn);
+      $("appSection").classList.toggle("hidden", !signedIn);
+      $("logoutBtn").classList.toggle("hidden", !signedIn);
+      if (signedIn) {
+        loadDashboardData().catch((e) => setMsg("globalMessage", e.message, true));
+      }
+    }
+
+    $("loginBtn").onclick = async () => {
+      try {
+        const res = await apiFetch("/auth", {
+          method: "POST",
+          body: JSON.stringify({
+            username: $("usernameInput").value.trim(),
+            password: $("passwordInput").value,
+          }),
+        });
+        setToken(res.access_token);
+        updateAuthUI();
+      } catch (e) { setMsg("authMessage", e.message, true); }
+    };
+
+    $("registerBtn").onclick = async () => {
+      try {
+        await apiFetch("/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            username: $("usernameInput").value.trim(),
+            password: $("passwordInput").value,
+          }),
+        });
+        setMsg("authMessage", "Đăng ký thành công, bấm Đăng nhập để tiếp tục.");
+      } catch (e) { setMsg("authMessage", e.message, true); }
+    };
+
+    $("logoutBtn").onclick = async () => {
+      try { await apiFetch("/auth/logout", { method: "POST" }); } catch (_) {}
+      setToken("");
+      updateAuthUI();
+    };
+
+    $("tabParent").onclick = () => {
+      $("tabParent").classList.add("active");
+      $("tabChild").classList.remove("active");
+      $("parentView").classList.remove("hidden");
+    };
+    $("tabChild").onclick = () => {
+      $("tabChild").classList.add("active");
+      $("tabParent").classList.remove("active");
+      $("parentView").classList.add("hidden");
+    };
+
+    $("deviceSelect").onchange = () => {
+      if ($("deviceSelect").value) loadDeviceDetails($("deviceSelect").value);
+    };
+    $("refreshAllBtn").onclick = () => loadDashboardData();
+
+    $("createChildBtn").onclick = async () => {
+      try {
+        const cid = $("newChildId").value.trim();
+        await apiFetch("/children", { method: "POST", body: JSON.stringify({ child_id: cid }) });
+        setMsg("pairingResult", `Đã tạo hồ sơ ${cid}`);
+        await loadDashboardData();
+      } catch (e) { setMsg("pairingResult", e.message, true); }
+    };
+
+    $("pairCodeBtn").onclick = async () => {
+      try {
+        const cid = $("pairChildSelect").value;
+        const res = await apiFetch(`/children/${encodeURIComponent(cid)}/pairing-code`, { method: "POST" });
+        setMsg("pairingResult", `Mã ghép đôi: ${res.pairing_code} (hết hạn: ${res.expires_at})`);
+      } catch (e) { setMsg("pairingResult", e.message, true); }
+    };
+
+    async function sendCmd(command, minutes = 15) {
+      const dev = $("deviceSelect").value;
+      if (!dev) return;
+      try {
+        const res = await apiFetch(`/commands/${encodeURIComponent(dev)}`, {
+          method: "POST",
+          body: JSON.stringify({ command, minutes, reason: "Dashboard command" }),
+        });
+        setMsg("globalMessage", `Đã gửi lệnh ${command} (realtime: ${res.delivered_realtime})`);
+      } catch (e) { setMsg("globalMessage", e.message, true); }
+    }
+    $("cmdLockBtn").onclick = () => sendCmd("lock");
+    $("cmdUnlockBtn").onclick = () => sendCmd("unlock");
+    $("cmdAdd15Btn").onclick = () => sendCmd("add_time", 15);
+
+    $("savePolicyBtn").onclick = async () => {
+      const dev = $("deviceSelect").value;
+      if (!dev) return;
+      try {
+        await apiFetch(`/policy/${encodeURIComponent(dev)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            daily_limit_minutes: Number($("dailyLimit").value),
+            weekend_limit_minutes: Number($("weekendLimit").value),
+            blocked_apps: $("blockedApps").value.split("\n").map((s) => s.trim()).filter(Boolean),
+            blocked_domains: $("blockedDomains").value.split("\n").map((s) => s.trim()).filter(Boolean),
+            schedule: [],
+          }),
+        });
+        setMsg("globalMessage", "Đã lưu và ký HMAC chính sách mới.");
+        await loadDeviceDetails(dev);
+      } catch (e) { setMsg("globalMessage", e.message, true); }
+    };
+
+    $("deleteChildDataBtn").onclick = async () => {
+      const cid = $("pairChildSelect").value;
+      if (!cid || !confirm(`Xác nhận xóa toàn bộ dữ liệu hoạt động của ${cid}?`)) return;
+      try {
+        await apiFetch(`/children/${encodeURIComponent(cid)}/data`, { method: "DELETE" });
+        setMsg("globalMessage", `Đã xóa toàn bộ dữ liệu của ${cid}.`);
+        await loadDashboardData();
+      } catch (e) { setMsg("globalMessage", e.message, true); }
+    };
+
+    updateAuthUI();
+  </script>
+</body>
+</html>
