@@ -1,0 +1,130 @@
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import os
+
+from agent.monitor.process_monitor import ProcessMonitor
+from agent.monitor.usage_tracker import UsageTracker
+from agent.network.dns_proxy import LocalDNSProxy
+from agent.storage.local_store import get_connection
+
+
+class PolicyVerificationError(Exception):
+    """Raised when a policy payload fails HMAC integrity verification."""
+
+
+class PolicyEnforcer:
+    """Verifies, caches, and enforces policies across DNS, processes, and screen time."""
+
+    def __init__(
+        self,
+        dns_proxy: LocalDNSProxy,
+        process_monitor: ProcessMonitor,
+        usage_tracker: UsageTracker,
+    ):
+        self.dns_proxy = dns_proxy
+        self.process_monitor = process_monitor
+        self.usage_tracker = usage_tracker
+        self.current_version: int = 0
+        self.current_policy: dict = {}
+
+    @staticmethod
+    def _get_policy_secret() -> bytes:
+        secret = os.getenv("OGK_POLICY_SECRET", "ogk-dev-policy-secret-change-in-prod")
+        return secret.encode("utf-8")
+
+    def verify_signature(self, policy: dict) -> bool:
+        sig = policy.get("signature", "")
+        if not sig:
+            return False
+        canonical = json.dumps(
+            {
+                "device_id": policy.get("device_id", ""),
+                "policy_version": policy.get("policy_version", 1),
+                "daily_limit_minutes": policy.get("daily_limit_minutes", 120),
+                "weekend_limit_minutes": policy.get("weekend_limit_minutes", 120),
+                "blocked_apps": policy.get("blocked_apps", []),
+                "blocked_domains": policy.get("blocked_domains", []),
+                "schedule": policy.get("schedule", []),
+                "updated_at": policy.get("updated_at", ""),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        expected = hmac.new(self._get_policy_secret(), canonical, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, sig)
+
+    def load_cached_policy(self) -> dict | None:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT policy_version, payload, signature FROM policy_cache WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return None
+        policy = json.loads(row["payload"])
+        if not self.verify_signature(policy):
+            return None
+        self._apply_to_modules(policy)
+        return policy
+
+    def apply_policy(self, policy: dict, verify: bool = True):
+        if verify and not self.verify_signature(policy):
+            raise PolicyVerificationError("Invalid policy HMAC signature")
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO policy_cache (id, policy_version, payload, signature, updated_at)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    policy_version = excluded.policy_version,
+                    payload = excluded.payload,
+                    signature = excluded.signature,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(policy.get("policy_version", 1)),
+                    json.dumps(policy),
+                    policy.get("signature", ""),
+                    now_iso,
+                ),
+            )
+        self._apply_to_modules(policy)
+
+    def _apply_to_modules(self, policy: dict):
+        self.current_policy = policy
+        self.current_version = int(policy.get("policy_version", 1))
+        self.dns_proxy.update_blocked_domains(policy.get("blocked_domains", []))
+        self.process_monitor.update_rules(policy.get("blocked_apps", []))
+        self.usage_tracker.update_limits(
+            daily_limit_minutes=int(policy.get("daily_limit_minutes", 120)),
+            weekend_limit_minutes=int(
+                policy.get("weekend_limit_minutes", policy.get("daily_limit_minutes", 120))
+            ),
+        )
+
+    def is_within_allowed_schedule(self, now: datetime | None = None) -> bool:
+        schedule = self.current_policy.get("schedule") or []
+        if len(schedule) != 7:
+            return True
+        dt = now or datetime.now()
+        day_slots = schedule[dt.weekday()]
+        if len(day_slots) != 48:
+            return True
+        slot_index = dt.hour * 2 + (1 if dt.minute >= 30 else 0)
+        return bool(day_slots[slot_index])
+
+    def handle_command(self, message: dict):
+        cmd = message.get("command")
+        payload = message.get("payload") or {}
+        if cmd == "lock":
+            self.usage_tracker.force_lock(payload.get("reason") or "Locked by parent")
+        elif cmd == "unlock":
+            self.usage_tracker.force_unlock(payload.get("reason") or "Unlocked by parent")
+        elif cmd == "add_time":
+            minutes = int(payload.get("minutes", 15))
+            self.usage_tracker.add_extra_minutes(
+                minutes, reason=payload.get("reason") or f"Added {minutes} minutes"
+            )
