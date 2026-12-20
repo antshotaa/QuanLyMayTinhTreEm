@@ -7,7 +7,7 @@ import os
 from agent.monitor.process_monitor import ProcessMonitor
 from agent.monitor.usage_tracker import UsageTracker
 from agent.network.dns_proxy import LocalDNSProxy
-from agent.storage.local_store import get_connection
+from agent.storage.local_store import get_connection, init_db
 
 
 class PolicyVerificationError(Exception):
@@ -28,6 +28,7 @@ class PolicyEnforcer:
         self.usage_tracker = usage_tracker
         self.current_version: int = 0
         self.current_policy: dict = {}
+        init_db()
 
     @staticmethod
     def _get_policy_secret() -> bytes:
