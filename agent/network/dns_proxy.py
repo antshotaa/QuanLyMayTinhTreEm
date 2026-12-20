@@ -70,6 +70,23 @@ def build_nxdomain_response(query: bytes) -> bytes:
     return header + query[12:question_end]
 
 
+def build_a_record_response(query: bytes, ipv4: str, ttl: int = 300) -> bytes:
+    """Build a minimal DNS A-record response pointing to a SafeSearch IPv4 address."""
+    if len(query) < 12:
+        return b""
+    tx_id = query[:2]
+    flags = struct.unpack("!H", query[2:4])[0]
+    rd = flags & 0x0100
+    resp_flags = 0x8000 | rd | 0x0080  # QR=1, RA=1, RCODE=0
+    header = tx_id + struct.pack("!HHHHH", resp_flags, 1, 1, 0, 0)
+    idx = 12
+    while idx < len(query) and query[idx] != 0:
+        idx += 1 + query[idx]
+    question_end = min(len(query), idx + 5)
+    answer = struct.pack("!HHHIH", 0xC00C, 1, 1, ttl, 4) + socket.inet_aton(ipv4)
+    return header + query[12:question_end] + answer
+
+
 class LocalDNSProxy:
     """Local UDP DNS proxy at 127.0.0.1:53 with domain/subdomain blocking and SafeSearch."""
 
@@ -137,7 +154,7 @@ class LocalDNSProxy:
             self._thread.join(timeout=2)
 
     def handle_query(self, packet: bytes) -> bytes:
-        domain, _, _ = parse_dns_qname(packet)
+        domain, qtype, _ = parse_dns_qname(packet)
         sld = extract_second_level_domain(domain)
 
         if self.is_blocked(domain):
@@ -147,6 +164,14 @@ class LocalDNSProxy:
 
         if self.on_event and sld:
             self.on_event("domain_query", sld)
+
+        if qtype == 1 and domain in SAFESEARCH_CNAME_MAP:
+            try:
+                target = SAFESEARCH_CNAME_MAP[domain]
+                ipv4 = socket.gethostbyname(target)
+                return build_a_record_response(packet, ipv4)
+            except OSError:
+                pass
 
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upstream:
             upstream.settimeout(3.0)
