@@ -15,45 +15,84 @@ class LoginRequest(BaseModel):
 
 def hash_password(plain_password: str) -> str:
     salt = os.urandom(16)
-    dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt, 100_000)
-    return f"{salt.hex()}:{dk.hex()}"
+    dk = hashlib.scrypt(
+        plain_password.encode("utf-8"),
+        salt=salt,
+        n=16384,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return f"scrypt${salt.hex()}:{dk.hex()}"
 
 def verify_password(plain_password: str, stored_hash: str) -> bool:
+    if stored_hash.startswith("scrypt$"):
+        payload = stored_hash[len("scrypt$"):]
+        salt_hex, dk_hex = payload.split(":", 1)
+        salt = bytes.fromhex(salt_hex)
+        dk = hashlib.scrypt(
+            plain_password.encode("utf-8"),
+            salt=salt,
+            n=16384,
+            r=8,
+            p=1,
+            dklen=32,
+        )
+        return hmac.compare_digest(dk.hex(), dk_hex)
+
     salt_hex, dk_hex = stored_hash.split(":", 1)
     salt = bytes.fromhex(salt_hex)
     dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt, 100_000)
     return hmac.compare_digest(dk.hex(), dk_hex)
 
 def login(request: LoginRequest):
+    now = datetime.now(timezone.utc)
     with get_connection() as conn:
         out = conn.execute(
-            """
-            SELECT * FROM users WHERE username = ?
-            """,
-            (
-                request.username,
-            )
+            "SELECT * FROM users WHERE username = ?",
+            (request.username,),
         ).fetchone()
 
-    if out is None:
-        return None
-    
-    hashed_pass = out["password"]
-    if verify_password(request.password,hashed_pass):
-        return out["id"]
-    
-    return None
+        if out is None:
+            return None
 
-def register(data: LoginRequest):
+        locked_until = out["locked_until"] if "locked_until" in out.keys() else None
+        if locked_until:
+            locked_dt = datetime.fromisoformat(locked_until)
+            if locked_dt.tzinfo is None:
+                locked_dt = locked_dt.replace(tzinfo=timezone.utc)
+            if now < locked_dt:
+                return None
+
+        if verify_password(request.password, out["password"]):
+            conn.execute(
+                "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
+                (out["id"],),
+            )
+            return out["id"]
+
+        attempts = (out["failed_attempts"] if "failed_attempts" in out.keys() else 0) + 1
+        new_locked = (
+            (now + timedelta(minutes=15)).isoformat() if attempts >= 5 else None
+        )
+        conn.execute(
+            "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
+            (attempts, new_locked, out["id"]),
+        )
+        return None
+
+def register(data: LoginRequest, role: str = "parent"):
+    if len(data.password) < 10 or role not in ("parent", "child-view", "admin"):
+        return False
     hashed = hash_password(data.password)
     try:
         with get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO users (username, password)
-                VALUES (?, ?)
+                INSERT INTO users (username, password, role)
+                VALUES (?, ?, ?)
                 """,
-                (data.username, hashed),
+                (data.username, hashed, role),
             )
         return True
     except sqlite3.IntegrityError:
@@ -177,6 +216,27 @@ def get_current_parent(
     if payload is None:
         raise HTTPException(401, "Invalid parent token")
 
+    with get_connection() as conn:
+        user = conn.execute(
+            "SELECT role FROM users WHERE id = ?",
+            (payload["user_id"],),
+        ).fetchone()
+    if user is not None and user["role"] == "child-view":
+        raise HTTPException(403, "Insufficient permissions for child-view role")
+
+    return payload["user_id"]
+
+
+def get_current_viewer(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer)
+):
+    """Allow parent, child-view, and admin roles for read-only transparency endpoints."""
+    if credentials is None:
+        raise HTTPException(401, "Missing token")
+
+    payload = verify_token(credentials.credentials, "parent_access")
+    if payload is None:
+        raise HTTPException(401, "Invalid token")
     return payload["user_id"]
 
 

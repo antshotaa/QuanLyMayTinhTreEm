@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
@@ -9,9 +9,11 @@ from server.auth import (
     create_token,
     get_current_agent,
     get_current_parent,
+    get_current_viewer,
     login,
     refresh_agent_tokens,
     register,
+    revoke_token,
     verify_token,
 )
 from server.database import get_connection
@@ -522,6 +524,225 @@ async def read_audit_logs(
                 (current_user, safe_limit),
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+@router.post("/auth/logout")
+async def logout(request: Request, current_user: int = Depends(get_current_viewer)):
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        revoke_token(auth_header[7:].strip())
+    return {"status": "logged_out"}
+
+
+@router.get("/children")
+async def list_children(current_user: int = Depends(get_current_viewer)):
+    with get_connection() as conn:
+        children = conn.execute(
+            "SELECT child_id FROM children WHERE parent_id = ? ORDER BY child_id",
+            (current_user,),
+        ).fetchall()
+        devices = conn.execute(
+            """
+            SELECT d.device_id, d.child_id, COALESCE(ds.is_locked, 0) AS is_locked,
+                   COALESCE(ds.reason, '') AS reason,
+                   COALESCE(hb.updated_at, '') AS last_heartbeat_at
+            FROM devices d
+            JOIN children c ON d.child_id = c.child_id
+            LEFT JOIN device_state ds ON d.device_id = ds.device_id
+            LEFT JOIN device_heartbeats hb ON d.device_id = hb.device_id
+            WHERE c.parent_id = ?
+            ORDER BY d.child_id, d.device_id
+            """,
+            (current_user,),
+        ).fetchall()
+    return {
+        "children": [row["child_id"] for row in children],
+        "devices": [dict(row) for row in devices],
+    }
+
+
+@router.get("/reports/summary")
+async def get_reports_summary(
+    device_id: str,
+    days: int = 7,
+    current_user: int = Depends(get_current_viewer),
+):
+    check_device_owner(device_id, current_user)
+    safe_days = max(1, min(days, 90))
+    since_date = (datetime.now(timezone.utc) - timedelta(days=safe_days - 1)).date().isoformat()
+    with get_connection() as conn:
+        top_apps = conn.execute(
+            """
+            SELECT subject, SUM(duration_sec) AS total_sec, SUM(count) AS launches
+            FROM daily_stats
+            WHERE device_id = ? AND stat_date >= ? AND event_type IN ('app_start', 'app_stop')
+            GROUP BY subject
+            ORDER BY total_sec DESC, launches DESC
+            LIMIT 10
+            """,
+            (device_id, since_date),
+        ).fetchall()
+        top_domains = conn.execute(
+            """
+            SELECT subject, SUM(count) AS queries
+            FROM daily_stats
+            WHERE device_id = ? AND stat_date >= ? AND event_type = 'domain_query'
+            GROUP BY subject
+            ORDER BY queries DESC
+            LIMIT 10
+            """,
+            (device_id, since_date),
+        ).fetchall()
+        blocked = conn.execute(
+            """
+            SELECT event_type, SUM(count) AS total
+            FROM daily_stats
+            WHERE device_id = ? AND stat_date >= ? AND event_type IN ('blocked_app', 'blocked_domain')
+            GROUP BY event_type
+            """,
+            (device_id, since_date),
+        ).fetchall()
+        requests = conn.execute(
+            """
+            SELECT id, reason, status, requested_at
+            FROM unlock_requests
+            WHERE device_id = ?
+            ORDER BY id DESC
+            LIMIT 20
+            """,
+            (device_id,),
+        ).fetchall()
+    return {
+        "device_id": device_id,
+        "since_date": since_date,
+        "top_apps": [dict(r) for r in top_apps],
+        "top_domains": [dict(r) for r in top_domains],
+        "blocked_counts": {r["event_type"]: r["total"] for r in blocked},
+        "unlock_requests": [dict(r) for r in requests],
+    }
+
+
+class UnlockDecisionRequest(BaseModel):
+    decision: Literal["Approved", "Rejected"]
+    minutes: int = Field(default=15, ge=1, le=240)
+
+
+@router.post("/unlock-requests/{request_id}/decision")
+async def decide_unlock_request(
+    request_id: int,
+    body: UnlockDecisionRequest,
+    request: Request,
+    current_user: int = Depends(get_current_parent),
+):
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM unlock_requests WHERE id = ?",
+            (request_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Unlock request not found")
+
+    device_id = row["device_id"]
+    check_device_owner(device_id, current_user)
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE unlock_requests SET status = ? WHERE id = ?",
+            (body.decision, request_id),
+        )
+
+    if body.decision == "Approved":
+        now_iso = datetime.now(timezone.utc).isoformat()
+        payload = {"minutes": body.minutes, "reason": f"Approved request #{request_id}"}
+        with get_connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO device_commands (device_id, command, payload, created_at)
+                VALUES (?, 'add_time', ?, ?)
+                """,
+                (device_id, json.dumps(payload), now_iso),
+            )
+            cmd_id = cur.lastrowid
+        await ws_manager.send_command(
+            device_id,
+            {"id": cmd_id, "command": "add_time", "payload": payload, "created_at": now_iso},
+        )
+
+    client_ip = request.client.host if request.client else ""
+    record_audit_log(
+        actor_id=current_user,
+        actor_role="parent",
+        action=f"unlock_request_{body.decision.lower()}",
+        target_id=device_id,
+        ip_address=client_ip,
+        new_value=json.dumps({"request_id": request_id, "decision": body.decision}),
+    )
+    return {"id": request_id, "status": body.decision}
+
+
+@router.delete("/children/{child_id}/data")
+async def delete_child_data(
+    child_id: str,
+    request: Request,
+    current_user: int = Depends(get_current_parent),
+):
+    with get_connection() as conn:
+        child = conn.execute(
+            "SELECT child_id FROM children WHERE child_id = ? AND parent_id = ?",
+            (child_id, current_user),
+        ).fetchone()
+        if child is None:
+            raise HTTPException(status_code=404, detail="Child not found")
+
+        device_rows = conn.execute(
+            "SELECT device_id FROM devices WHERE child_id = ?",
+            (child_id,),
+        ).fetchall()
+        conn.execute("DELETE FROM events WHERE child_id = ?", (child_id,))
+        conn.execute("DELETE FROM daily_stats WHERE child_id = ?", (child_id,))
+        conn.execute("DELETE FROM active_sessions WHERE child_id = ?", (child_id,))
+        conn.execute("DELETE FROM unlock_requests WHERE child_id = ?", (child_id,))
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for dev in device_rows:
+            conn.execute(
+                """
+                INSERT INTO device_commands (device_id, command, payload, created_at)
+                VALUES (?, 'wipe_local_data', '{}', ?)
+                """,
+                (dev["device_id"], now_iso),
+            )
+
+    for dev in device_rows:
+        await ws_manager.send_command(
+            dev["device_id"],
+            {"command": "wipe_local_data", "payload": {}},
+        )
+
+    client_ip = request.client.host if request.client else ""
+    record_audit_log(
+        actor_id=current_user,
+        actor_role="parent",
+        action="delete_child_data",
+        target_id=child_id,
+        ip_address=client_ip,
+    )
+    return {"child_id": child_id, "status": "deleted"}
+
+
+def purge_expired_records(retention_days: int = 90) -> dict:
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    cutoff_iso = cutoff_dt.isoformat()
+    cutoff_date = cutoff_dt.date().isoformat()
+    with get_connection() as conn:
+        ev = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff_iso,)).rowcount
+        st = conn.execute("DELETE FROM daily_stats WHERE stat_date < ?", (cutoff_date,)).rowcount
+        au = conn.execute("DELETE FROM audit_logs WHERE created_at < ?", (cutoff_iso,)).rowcount
+    return {"events_deleted": ev, "daily_stats_deleted": st, "audit_logs_deleted": au}
+
+
+@router.post("/maintenance/purge-expired")
+async def run_purge_expired(current_user: int = Depends(get_current_parent)):
+    return purge_expired_records(90)
 
 
 @router.websocket("/ws/agent")

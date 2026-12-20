@@ -17,10 +17,25 @@ def init_db():
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL UNIQUE,
-                password TEXT NOT NULL
+                password TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'parent',
+                failed_attempts INTEGER NOT NULL DEFAULT 0,
+                locked_until TEXT
             )
             """
         )
+        existing_user_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        user_migrations = {
+            "role": "TEXT NOT NULL DEFAULT 'parent'",
+            "failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "locked_until": "TEXT",
+        }
+        for col_name, col_def in user_migrations.items():
+            if col_name not in existing_user_cols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS events (
