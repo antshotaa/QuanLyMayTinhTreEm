@@ -46,10 +46,11 @@ class OpenGuardAgent:
 
     def _emit_event(self, event_type: str, subject: str, duration_sec: int = 0):
         creds = self.api.get_credentials()
-        device_id = creds["device_id"] if creds else "unpaired-device"
+        if not creds or not creds.get("device_id") or not self.child_id:
+            return
         event = {
             "ts": datetime.now(timezone.utc).isoformat(),
-            "device_id": device_id,
+            "device_id": creds["device_id"],
             "child_id": self.child_id,
             "type": event_type,
             "subject": subject,
@@ -71,6 +72,8 @@ class OpenGuardAgent:
                 quota_used_sec=self.usage_tracker.used_seconds,
                 policy_version=self.enforcer.current_version,
             )
+            if hb.get("child_id"):
+                self.child_id = hb["child_id"]
             for cmd in hb.get("commands", []):
                 self.enforcer.handle_command(cmd)
             if hb.get("policy_outdated"):
