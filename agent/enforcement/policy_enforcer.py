@@ -22,12 +22,17 @@ class PolicyEnforcer:
         dns_proxy: LocalDNSProxy,
         process_monitor: ProcessMonitor,
         usage_tracker: UsageTracker,
+        offline_expiry_days: int = 7,
+        fail_mode: str = "fail_open",
     ):
         self.dns_proxy = dns_proxy
         self.process_monitor = process_monitor
         self.usage_tracker = usage_tracker
+        self.offline_expiry_days = offline_expiry_days
+        self.fail_mode = fail_mode
         self.current_version: int = 0
         self.current_policy: dict = {}
+        self.last_sync_at: datetime | None = None
         init_db()
 
     @staticmethod
@@ -117,6 +122,24 @@ class PolicyEnforcer:
         slot_index = dt.hour * 2 + (1 if dt.minute >= 30 else 0)
         return bool(day_slots[slot_index])
 
+    def wipe_local_data(self) -> int:
+        """Delete queued local events when parent triggers 'Xóa toàn bộ dữ liệu' (F3)."""
+        with get_connection() as conn:
+            deleted = conn.execute("DELETE FROM event_queue").rowcount
+        return deleted
+
+    def check_offline_policy_expiry(self, now: datetime | None = None) -> bool:
+        """Check whether cached policy exceeded offline_expiry_days (Section 4.3)."""
+        if self.last_sync_at is None:
+            return False
+        current = now or datetime.now(timezone.utc)
+        age_days = (current - self.last_sync_at).total_seconds() / 86400.0
+        if age_days < self.offline_expiry_days:
+            return False
+        if self.fail_mode == "fail_closed":
+            self.usage_tracker.force_lock("Offline policy expired (fail-closed)")
+        return True
+
     def handle_command(self, message: dict):
         cmd = message.get("command")
         payload = message.get("payload") or {}
@@ -129,3 +152,5 @@ class PolicyEnforcer:
             self.usage_tracker.add_extra_minutes(
                 minutes, reason=payload.get("reason") or f"Added {minutes} minutes"
             )
+        elif cmd == "wipe_local_data":
+            self.wipe_local_data()
