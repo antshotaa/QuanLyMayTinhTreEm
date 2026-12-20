@@ -30,20 +30,10 @@ if HAS_PYWIN32:
             self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
             self.agent = OpenGuardAgent()
             self.ipc = LocalIPCServer(
-                get_status=self._get_status,
-                on_child_request=self._on_child_request,
+                get_status=self.agent.get_status,
+                on_child_request=self.agent.submit_child_request,
+                pop_notifications=self.agent.pop_notifications,
             )
-
-        def _get_status(self) -> dict:
-            return {
-                "is_locked": self.agent.usage_tracker.is_locked,
-                "used_seconds": self.agent.usage_tracker.used_seconds,
-                "remaining_seconds": self.agent.usage_tracker.remaining_seconds,
-                "policy_version": self.agent.enforcer.current_version,
-            }
-
-        def _on_child_request(self, event_type: str, subject: str):
-            self.agent._emit_event(event_type, subject, 0)
 
         def SvcStop(self):  # noqa: N802
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
@@ -69,17 +59,14 @@ def main():
         return
 
     # Foreground fallback for local development and testing
-    agent = OpenGuardAgent()
+    agent = OpenGuardAgent(enforce_os_lock=False)
     ipc = LocalIPCServer(
-        get_status=lambda: {
-            "is_locked": agent.usage_tracker.is_locked,
-            "used_seconds": agent.usage_tracker.used_seconds,
-            "remaining_seconds": agent.usage_tracker.remaining_seconds,
-            "policy_version": agent.enforcer.current_version,
-        },
-        on_child_request=lambda event_type, subject: agent._emit_event(event_type, subject, 0),
+        get_status=agent.get_status,
+        on_child_request=agent.submit_child_request,
+        pop_notifications=agent.pop_notifications,
     )
     ipc.start()
+    print(f"OpenGuard Kids IPC listening on http://{ipc.host}:{ipc.port} (token={ipc.token})")
     try:
         agent.start(enable_dns_proxy=False)
     except KeyboardInterrupt:
