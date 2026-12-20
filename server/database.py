@@ -6,6 +6,8 @@ DB_PATH = Path(__file__).resolve().parent / "events.db"
 def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
     return conn
 
 def init_db():
@@ -88,12 +90,32 @@ def init_db():
             CREATE TABLE IF NOT EXISTS policy (
                 device_id TEXT PRIMARY KEY,
                 daily_limit_minutes INTEGER NOT NULL DEFAULT 120,
+                weekend_limit_minutes INTEGER NOT NULL DEFAULT 120,
                 blocked_apps TEXT NOT NULL DEFAULT '[]',
+                blocked_domains TEXT NOT NULL DEFAULT '[]',
+                schedule TEXT NOT NULL DEFAULT '[]',
                 policy_id TEXT NOT NULL DEFAULT 'default',
+                policy_version INTEGER NOT NULL DEFAULT 1,
+                signature TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             )
             """
         )
+        # Safe column migration for existing databases created with older schema
+        existing_policy_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(policy)").fetchall()
+        }
+        policy_migrations = {
+            "weekend_limit_minutes": "INTEGER NOT NULL DEFAULT 120",
+            "blocked_domains": "TEXT NOT NULL DEFAULT '[]'",
+            "schedule": "TEXT NOT NULL DEFAULT '[]'",
+            "policy_version": "INTEGER NOT NULL DEFAULT 1",
+            "signature": "TEXT NOT NULL DEFAULT ''",
+        }
+        for col_name, col_def in policy_migrations.items():
+            if col_name not in existing_policy_cols:
+                conn.execute(f"ALTER TABLE policy ADD COLUMN {col_name} {col_def}")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS auth_tokens (
@@ -135,6 +157,48 @@ def init_db():
                 child_id TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 used INTEGER DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS device_heartbeats (
+                device_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                quota_used_sec INTEGER NOT NULL DEFAULT 0,
+                policy_version INTEGER NOT NULL DEFAULT 1,
+                client_time TEXT NOT NULL,
+                server_time TEXT NOT NULL,
+                clock_skew_sec INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS device_commands (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                command TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                delivered_at TEXT,
+                acked_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_id INTEGER NOT NULL,
+                actor_role TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                ip_address TEXT NOT NULL DEFAULT '',
+                old_value TEXT NOT NULL DEFAULT '',
+                new_value TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
             )
             """
         )

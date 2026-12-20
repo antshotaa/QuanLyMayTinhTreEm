@@ -195,3 +195,38 @@ def get_current_agent(
         raise HTTPException(401, "Invalid agent token")
 
     return payload
+
+
+def refresh_agent_tokens(refresh_token: str) -> dict | None:
+    """Validate an agent refresh token, rotate it, and issue a new token pair."""
+    payload = verify_token(refresh_token, "agent_refresh")
+    if payload is None or not payload["device_id"]:
+        return None
+
+    now = datetime.now(timezone.utc).isoformat()
+    token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
+
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE auth_tokens
+            SET revoked_at = ?
+            WHERE token_hash = ?
+              AND revoked_at IS NULL
+            """,
+            (now, token_hash),
+        )
+        new_access = create_agent_token(
+            conn, parent_id=payload["user_id"], device_id=payload["device_id"]
+        )
+        new_refresh = create_refresh_token(
+            conn, parent_id=payload["user_id"], device_id=payload["device_id"]
+        )
+
+    return {
+        "device_id": payload["device_id"],
+        "access_token": new_access,
+        "refresh_token": new_refresh,
+        "token_type": "bearer",
+    }
