@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1b4965" />
+  <title>OpenGuard Kids — Chế độ thử trình duyệt</title>
+  <style>
+    :root {
+      --bg: #f3f6f9;
+      --card: #fff;
+      --primary: #1b4965;
+      --primary-soft: #e6f0f7;
+      --green: #2d6a4f;
+      --green-soft: #d8f3dc;
+      --text: #1f2933;
+      --muted: #616e7c;
+      --border: #d9e2ec;
+      --danger: #b5173b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      padding: 14px 18px;
+      background: linear-gradient(135deg, #1b4965, #275d7d);
+      color: white;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 1.1rem; }
+    header a { color: white; }
+    main { width: min(760px, calc(100% - 24px)); margin: 20px auto 48px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 3px rgba(0,0,0,.04);
+    }
+    h2 { margin: 0 0 8px; color: var(--primary); font-size: 1.08rem; }
+    p { margin: 6px 0; }
+    .muted { color: var(--muted); font-size: .9rem; }
+    .notice {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: #fff8e6;
+      border: 1px solid #f5d07a;
+      font-size: .9rem;
+    }
+    .sites {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+    button, input {
+      width: 100%;
+      border-radius: 8px;
+      font: inherit;
+    }
+    button {
+      padding: 12px;
+      border: 0;
+      background: var(--primary);
+      color: white;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    button.secondary { background: var(--green); }
+    button.light { background: var(--primary-soft); color: var(--primary); }
+    input {
+      padding: 11px 12px;
+      border: 1px solid var(--border);
+      margin: 6px 0 10px;
+    }
+    label { display: block; margin-top: 12px; color: var(--muted); font-size: .88rem; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .row > * { flex: 1; }
+    #status { min-height: 24px; margin-top: 10px; font-size: .92rem; }
+    #status.error { color: var(--danger); }
+    #status.ok { color: var(--green); }
+    #pendingPanel { display: none; background: var(--green-soft); border: 1px solid #b7e4c7; }
+    #history { padding-left: 20px; margin-bottom: 0; }
+    #history li { margin: 7px 0; }
+    .pill {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: .78rem;
+    }
+    @media (max-width: 480px) {
+      .card { padding: 15px; }
+      header { align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>OpenGuard Kids</h1>
+      <small>Chế độ thử trình duyệt dành cho trẻ</small>
+    </div>
+    <a href="/dashboard/">Về Dashboard</a>
+  </header>
+
+  <main>
+    <section class="card">
+      <span class="pill">Browser Test Mode</span>
+      <h2>Chào em! Hãy chọn một website để truy cập.</h2>
+      <p class="muted" id="accountInfo">Đang kiểm tra tài khoản...</p>
+      <div class="notice">
+        <strong>Minh bạch:</strong> Chế độ này chỉ ghi nhận những website em mở bằng các nút bên dưới hoặc ô nhập địa chỉ tại trang này. Hệ thống đo thời gian từ lúc mở website đến khi em quay lại tab này. Nó <strong>không</strong> tự theo dõi các tab khác, lịch sử Chrome hay ứng dụng trên điện thoại.
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Website gợi ý</h2>
+      <p class="muted">Chạm vào một website để mở trong tab mới và bắt đầu ghi nhận lượt truy cập.</p>
+      <div class="sites">
+        <button type="button" data-url="https://www.google.com/">Google</button>
+        <button type="button" data-url="https://www.youtube.com/">YouTube</button>
+        <button type="button" data-url="https://www.khanacademy.org/">Khan Academy</button>
+        <button type="button" data-url="https://vi.wikipedia.org/">Wikipedia</button>
+        <button type="button" data-url="https://www.hcmus.edu.vn/">HCMUS</button>
+        <button type="button" data-url="https://www.youtube.com/kids/">YouTube Kids</button>
+      </div>
+
+      <label for="customUrl">Hoặc nhập website khác</label>
+      <input id="customUrl" type="url" placeholder="Ví dụ: https://example.com" autocomplete="url" />
+      <button id="openCustomBtn" class="secondary" type="button">Mở website & ghi nhận</button>
+      <div id="status" role="status" aria-live="polite"></div>
+    </section>
+
+    <section id="pendingPanel" class="card">
+      <h2>Đang ghi nhận lượt truy cập</h2>
+      <p id="pendingText">Khi quay lại tab này, hệ thống sẽ kết thúc và lưu lượt truy cập.</p>
+      <button id="finishBtn" class="secondary" type="button">Em đã quay lại — kết thúc lượt truy cập</button>
+    </section>
+
+    <section class="card">
+      <h2>Các lượt vừa ghi nhận trên trang này</h2>
+      <ul id="history"><li class="muted">Chưa có lượt truy cập mới trong phiên này.</li></ul>
+    </section>
+  </main>
+
+  <script>
+    const PENDING_KEY = "ogk_browser_test_pending";
+    let finishingVisit = false;
+
+    function getCookie(name) {
+      const prefix = `${name}=`;
+      for (const item of document.cookie.split(";")) {
+        const part = item.trim();
+        if (part.startsWith(prefix)) {
+          return decodeURIComponent(part.slice(prefix.length));
+        }
+      }
+      return "";
+    }
+
+    async function apiFetch(path, options = {}) {
+      const method = (options.method || "GET").toUpperCase();
+      const headers = Object.assign(
+        { "Content-Type": "application/json" },
+        options.headers || {}
+      );
+      if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+        const csrf = getCookie("ogk_csrf");
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+      }
+      const response = await fetch(path, {
+        ...options,
+        method,
+        headers,
+        credentials: "same-origin"
+      });
+      const text = await response.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; }
+      catch (_) { data = { detail: text }; }
+      if (!response.ok) {
+        throw new Error(data.detail || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+
+    function showStatus(message, kind = "") {
+      const el = document.getElementById("status");
+      el.textContent = message;
+      el.className = kind;
+    }
+
+    function normalizeUrl(value) {
+      const raw = value.trim();
+      const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+      if (!["http:", "https:"].includes(url.protocol)) {
+        throw new Error("Chỉ hỗ trợ website bắt đầu bằng http:// hoặc https://");
+      }
+      if (!url.hostname) throw new Error("Địa chỉ website không hợp lệ");
+      return url;
+    }
+
+    function getPendingVisit() {
+      try {
+        const raw = sessionStorage.getItem(PENDING_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function setPendingVisit(visit) {
+      if (visit) sessionStorage.setItem(PENDING_KEY, JSON.stringify(visit));
+      else sessionStorage.removeItem(PENDING_KEY);
+      document.getElementById("pendingPanel").style.display = visit ? "block" : "none";
+      document.querySelectorAll("[data-url], #openCustomBtn").forEach((button) => {
+        button.disabled = Boolean(visit);
+      });
+      if (visit) {
+        document.getElementById("pendingText").textContent =
+          `Website đang được ghi nhận: ${visit.domain}. Khi quay lại, lượt truy cập sẽ được lưu.`;
+      }
+    }
+
+    function addHistory(domain, durationSec) {
+      const list = document.getElementById("history");
+      const empty = list.querySelector(".muted");
+      if (empty) list.replaceChildren();
+      const item = document.createElement("li");
+      const minutes = Math.floor(durationSec / 60);
+      const seconds = durationSec % 60;
+      item.textContent = `${domain} — ${minutes} phút ${seconds} giây`;
+      list.prepend(item);
+    }
+
+    async function finishPendingVisit() {
+      if (finishingVisit) return;
+      const pending = getPendingVisit();
+      if (!pending) return;
+
+      finishingVisit = true;
+      setPendingVisit(null);
+      const durationSec = Math.min(
+        21600,
+        Math.max(0, Math.round((Date.now() - pending.startedAt) / 1000))
+      );
+
+      try {
+        await apiFetch("/browser-test/visit", {
+          method: "POST",
+          body: JSON.stringify({
+            domain: pending.domain,
+            duration_sec: durationSec
+          })
+        });
+        addHistory(pending.domain, durationSec);
+        showStatus(
+          `Đã ghi nhận ${pending.domain} (${durationSec} giây). Phụ huynh có thể làm mới Dashboard để xem dữ liệu.`,
+          "ok"
+        );
+      } catch (error) {
+        // Restore the visit so the child can retry if the network was unavailable.
+        setPendingVisit(pending);
+        showStatus(`Chưa gửi được dữ liệu: ${error.message}. Hãy thử kết thúc lượt truy cập lại.`, "error");
+      } finally {
+        finishingVisit = false;
+      }
+    }
+
+    function openWebsite(value) {
+      if (getPendingVisit()) {
+        showStatus("Hãy kết thúc lượt truy cập hiện tại trước.", "error");
+        return;
+      }
+
+      let url;
+      try { url = normalizeUrl(value); }
+      catch (error) {
+        showStatus(error.message, "error");
+        return;
+      }
+
+      const visit = {
+        domain: url.hostname.toLowerCase(),
+        startedAt: Date.now()
+      };
+      setPendingVisit(visit);
+      showStatus(`Đã mở ${visit.domain}. Khi xem xong, quay lại tab OpenGuard Kids.`, "ok");
+
+      // This click is initiated directly by the child's tap, allowing the browser to open a new tab.
+      const link = document.createElement("a");
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+
+    async function initialize() {
+      try {
+        const [session, childData] = await Promise.all([
+          apiFetch("/auth/me"),
+          apiFetch("/children")
+        ]);
+
+        if (session.role !== "child-view") {
+          document.getElementById("accountInfo").textContent =
+            "Hãy đăng xuất và đăng nhập bằng tài khoản trẻ (child-view) để sử dụng chế độ này.";
+          document.querySelectorAll("button").forEach((button) => button.disabled = true);
+          return;
+        }
+
+        const devices = childData.devices || [];
+        if (!devices.length) {
+          document.getElementById("accountInfo").textContent =
+            `Tài khoản ${session.username} đã đăng nhập, nhưng hồ sơ ${session.linked_child_id || "trẻ"} chưa có thiết bị ghép đôi.`;
+          document.querySelectorAll("button").forEach((button) => button.disabled = true);
+          return;
+        }
+
+        document.getElementById("accountInfo").textContent =
+          `Đang thử nghiệm với hồ sơ ${session.linked_child_id} trên thiết bị ${devices[0].device_id}.`;
+        setPendingVisit(getPendingVisit());
+      } catch (error) {
+        document.getElementById("accountInfo").textContent =
+          `Chưa đăng nhập hoặc phiên đã hết hạn (${error.message}). Hãy đăng nhập tài khoản trẻ tại Dashboard trước.`;
+        document.querySelectorAll("button").forEach((button) => button.disabled = true);
+      }
+    }
+
+    document.querySelectorAll("[data-url]").forEach((button) => {
+      button.addEventListener("click", () => openWebsite(button.dataset.url));
+    });
+
+    document.getElementById("openCustomBtn").addEventListener("click", () => {
+      const value = document.getElementById("customUrl").value;
+      if (!value.trim()) {
+        showStatus("Hãy nhập địa chỉ website trước.", "error");
+        return;
+      }
+      openWebsite(value);
+    });
+
+    document.getElementById("finishBtn").addEventListener("click", finishPendingVisit);
+    window.addEventListener("focus", finishPendingVisit);
+    window.addEventListener("pageshow", finishPendingVisit);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") finishPendingVisit();
+    });
+
+    initialize();
+  </script>
+</body>
+</html>

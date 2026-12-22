@@ -8,6 +8,7 @@ Tài liệu ghi nhận minh bạch việc sử dụng công cụ trí tuệ nhâ
 
 ## 2. Công cụ AI đã sử dụng
 * Trợ lý AI hội thoại (Gemini) để hỗ trợ soạn thảo tài liệu, giải thích thao tác và đề xuất mã nguồn.
+* ChatGPT để hỗ trợ viết code, debug code và giải thích chức năng
 
 ## 3. Cách nhóm kiểm chứng và chịu trách nhiệm
 * Mọi nội dung tài liệu, cấu hình, mã nguồn và kịch bản kiểm thử đều được thành viên nhóm đọc lại, đối chiếu với yêu cầu đề bài và kiểm tra thực tế trên môi trường làm việc.

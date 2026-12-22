@@ -152,8 +152,13 @@ def process_app_stop(event: Event):
 
 def process_domain_query(event: Event):
     save_event_log(event)
-    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
-
+    increment_daily_stat(
+        event,
+        event.type,
+        count_inc=1,
+        duration_inc=max(0, event.duration_sec),
+    )
+    
 def process_blocked_app(event: Event):
     save_event_log(event)
     increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)

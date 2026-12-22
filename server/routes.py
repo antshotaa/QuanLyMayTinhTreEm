@@ -9,6 +9,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
+import ipaddress
+import re
+import uuid
+from urllib.parse import urlsplit
 
 from server.auth import (
     CSRF_COOKIE_NAME,
@@ -188,6 +192,116 @@ async def receive_events(
 
     return EventBatchResponse(accepted=accepted, duplicates_skipped=skipped)
 
+class BrowserTestVisitRequest(BaseModel):
+    domain: str = Field(min_length=1, max_length=300)
+    duration_sec: int = Field(default=0, ge=0, le=21600)
+
+
+def normalize_browser_test_domain(value: str) -> str:
+    raw = value.strip()
+    candidate = raw if "://" in raw else f"https://{raw}"
+    parsed = urlsplit(candidate)
+
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(400, "Website không hợp lệ")
+
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise HTTPException(400, "Cổng website không hợp lệ") from exc
+
+    if parsed.username or parsed.password:
+        raise HTTPException(400, "Không nhập thông tin đăng nhập trong URL")
+
+    try:
+        hostname = (
+            parsed.hostname.rstrip(".")
+            .encode("idna")
+            .decode("ascii")
+            .lower()
+        )
+    except UnicodeError as exc:
+        raise HTTPException(400, "Tên miền không hợp lệ") from exc
+
+    if len(hostname) > 253:
+        raise HTTPException(400, "Tên miền quá dài")
+
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        labels = hostname.split(".")
+        pattern = re.compile(
+            r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+        )
+
+        if not labels or any(not pattern.fullmatch(x) for x in labels):
+            raise HTTPException(400, "Tên miền không hợp lệ")
+
+    return hostname
+
+
+@router.post(
+    "/browser-test/visit",
+    response_model=EventBatchResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def record_browser_test_visit(
+    body: BrowserTestVisitRequest,
+    request: Request,
+    viewer: dict = Depends(get_current_viewer),
+):
+
+    if viewer.get("role") != "child-view":
+        raise HTTPException(
+            403,
+            "Chế độ thử trình duyệt chỉ dành cho tài khoản trẻ"
+        )
+
+    child_id = viewer.get("linked_child_id")
+
+    if not child_id:
+        raise HTTPException(403, "Tài khoản trẻ chưa được liên kết hồ sơ")
+
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"browser-test:{client_ip}")
+
+    domain = normalize_browser_test_domain(body.domain)
+
+    with get_connection() as conn:
+        device = conn.execute(
+            """
+            SELECT device_id
+            FROM devices
+            WHERE child_id = ?
+            ORDER BY device_id
+            LIMIT 1
+            """,
+            (child_id,),
+        ).fetchone()
+
+    if device is None:
+        raise HTTPException(
+            409,
+            "Hồ sơ trẻ chưa có thiết bị ghép đôi."
+        )
+
+    event = Event(
+        ts=datetime.now(timezone.utc),
+        device_id=device["device_id"],
+        child_id=child_id,
+        type="domain_query",
+        subject=domain,
+        duration_sec=body.duration_sec,
+        policy_id="browser-test",
+        event_id=f"browser-test-{uuid.uuid4().hex}",
+    )
+
+    accepted = process_event(event)
+
+    return EventBatchResponse(
+        accepted=1 if accepted else 0,
+        duplicates_skipped=0 if accepted else 1,
+    )
 
 @router.get("/stats/daily")
 async def get_daily_stats(
@@ -791,11 +905,11 @@ async def get_reports_summary(
         ).fetchall()
         top_domains = conn.execute(
             """
-            SELECT subject, SUM(count) AS queries
+            SELECT subject, SUM(count) AS queries, SUM(duration_sec) AS duration_sec
             FROM daily_stats
             WHERE device_id = ? AND stat_date >= ? AND event_type = 'domain_query'
             GROUP BY subject
-            ORDER BY queries DESC
+            ORDER BY queries DESC, duration_sec DESC
             LIMIT 10
             """,
             (device_id, since_date),
