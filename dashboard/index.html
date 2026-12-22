@@ -401,6 +401,34 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
+    function toVNTime(value) {
+      const raw = value instanceof Date
+          ? value.toISOString()
+          : typeof value === "string"
+              ? value
+              : value?.created_at;
+
+      if (typeof raw !== "string" || !raw.trim()) {
+          return "-";
+      }
+
+      const normalized = raw.trim().replace(" ", "T");
+
+      const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized);
+
+      const date = new Date(
+          hasTimezone ? normalized : normalized + "+07:00"
+      );
+
+      if (isNaN(date.getTime())) {
+          return "-";
+      }
+
+      return date.toLocaleString("vi-VN", {
+          timeZone: "Asia/Ho_Chi_Minh",
+          hour12: false
+      });
+  }
     const DAY_LABELS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "CN"];
 
     let currentSession = null;
@@ -458,7 +486,7 @@
         ul.appendChild(li);
       }
     }
-
+  
     function renderDailyChart(todayApps) {
       const box = $("dailyChartBox");
       box.replaceChildren();
@@ -726,7 +754,7 @@
       for (const row of audits) {
         const tr = document.createElement("tr");
         const cells = [
-          (row.created_at || "").slice(0, 19).replace("T", " "),
+          toVNTime(row.created_at),
           row.actor_role || "parent",
           row.action,
           row.target_id,
@@ -819,7 +847,8 @@
       try {
         const cid = $("pairChildSelect").value;
         const res = await apiFetch(`/children/${encodeURIComponent(cid)}/pairing-code`, { method: "POST" });
-        setMsg("pairingResult", `Mã ghép đôi: ${res.pairing_code} (hết hạn: ${res.expires_at})`);
+        const expiresAt = toVNTime(res.expires_at);
+        setMsg("pairingResult", `Mã ghép đôi: ${res.pairing_code} (hết hạn: ${expiresAt})`);
       } catch (e) { setMsg("pairingResult", e.message, true); }
     };
 
