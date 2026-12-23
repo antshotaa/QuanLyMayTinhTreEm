@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 
+from agent.api.crypto import encrypt_text, decrypt_text, CryptoError, is_encrypted
 from agent.monitor.process_monitor import ProcessMonitor
 from agent.monitor.usage_tracker import UsageTracker
 from agent.network.dns_proxy import LocalDNSProxy
@@ -64,25 +65,79 @@ class PolicyEnforcer:
     def load_cached_policy(self) -> dict | None:
         with get_connection() as conn:
             row = conn.execute(
-                "SELECT policy_version, payload, signature FROM policy_cache WHERE id = 1"
+                """
+                SELECT policy_version, payload, signature
+                FROM policy_cache
+                WHERE id = 1
+                """
             ).fetchone()
         if row is None:
             return None
-        policy = json.loads(row["payload"])
+        raw_payload = row["payload"]
+        try:
+            payload = decrypt_text(
+                raw_payload,
+                "agent.policy_cache.payload",
+            )
+            policy = json.loads(payload)
+            if not isinstance(policy, dict):
+                raise ValueError("Cached policy must be an object")
+            if not is_encrypted(raw_payload):
+                encrypted_payload = encrypt_text(
+                    payload,
+                    "agent.policy_cache.payload",
+                )
+                with get_connection() as conn:
+                    conn.execute(
+                        """
+                        UPDATE policy_cache
+                        SET payload = ?
+                        WHERE id = 1
+                        """,
+                        (encrypted_payload,),
+                    )
+        except (CryptoError, ValueError, TypeError, UnicodeError) as exc:
+            raise PolicyVerificationError(
+                "Cannot decrypt or decode cached policy"
+            ) from exc
+
         if not self.verify_signature(policy):
             return None
         self._apply_to_modules(policy)
+
         return policy
 
     def apply_policy(self, policy: dict, verify: bool = True):
         if verify and not self.verify_signature(policy):
-            raise PolicyVerificationError("Invalid policy HMAC signature")
+            raise PolicyVerificationError(
+                "Invalid policy HMAC signature"
+            )
 
         now_iso = datetime.now(timezone.utc).isoformat()
+
+        # Chuyển policy thành JSON
+        payload = json.dumps(
+            policy,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+        # Mã hóa policy trước khi lưu
+        encrypted_payload = encrypt_text(
+            payload,
+            "agent.policy_cache.payload",
+        )
+
         with get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO policy_cache (id, policy_version, payload, signature, updated_at)
+                INSERT INTO policy_cache (
+                    id,
+                    policy_version,
+                    payload,
+                    signature,
+                    updated_at
+                )
                 VALUES (1, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     policy_version = excluded.policy_version,
@@ -92,11 +147,12 @@ class PolicyEnforcer:
                 """,
                 (
                     int(policy.get("policy_version", 1)),
-                    json.dumps(policy),
+                    encrypted_payload,
                     policy.get("signature", ""),
                     now_iso,
                 ),
             )
+
         self._apply_to_modules(policy)
 
     def _apply_to_modules(self, policy: dict):

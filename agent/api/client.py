@@ -4,6 +4,8 @@ import ssl
 import urllib.error
 import urllib.request
 import uuid
+from agent.api.crypto import encrypt_text,decrypt_text,is_encrypted,CryptoError
+
 
 from agent.config import settings
 from agent.storage.local_store import get_connection
@@ -31,21 +33,41 @@ class AgentAPIClient:
     def get_credentials(self) -> dict | None:
         with get_connection() as conn:
             row = conn.execute(
-                "SELECT device_id, access_token, refresh_token, updated_at "
-                "FROM agent_credentials WHERE id = 1"
+                """
+                SELECT device_id, access_token, refresh_token, updated_at
+                FROM agent_credentials
+                WHERE id = 1
+                """
             ).fetchone()
         if row is None:
             return None
-        access = (
-            row["access_token"].decode("utf-8")
-            if isinstance(row["access_token"], bytes)
-            else row["access_token"]
+        raw_access = row["access_token"]
+        raw_refresh = row["refresh_token"]
+        access = decrypt_text(
+            raw_access,
+            "agent_credentials.access_token",
         )
-        refresh = (
-            row["refresh_token"].decode("utf-8")
-            if isinstance(row["refresh_token"], bytes)
-            else row["refresh_token"]
+        refresh = decrypt_text(
+            raw_refresh,
+            "agent_credentials.refresh_token",
         )
+        needs_migration = (
+            (raw_access is not None and not is_encrypted(raw_access))
+            or
+            (raw_refresh is not None and not is_encrypted(raw_refresh))
+        )
+        if needs_migration:
+            if not access or not refresh:
+                raise APIClientError(
+                    "Credentials cũ không đầy đủ, cần ghép đôi lại"
+                )
+
+            self.save_credentials(
+                device_id=row["device_id"],
+                access_token=access,
+                refresh_token=refresh,
+            )
+
         return {
             "device_id": row["device_id"],
             "access_token": access,
@@ -53,13 +75,30 @@ class AgentAPIClient:
             "updated_at": row["updated_at"],
         }
 
-    def save_credentials(self, device_id: str, access_token: str, refresh_token: str):
+    def save_credentials(
+        self,
+        device_id: str,
+        access_token: str,
+        refresh_token: str,
+    ):
         now_iso = datetime.now(timezone.utc).isoformat()
+        encrypted_access = encrypt_text(
+            access_token,
+            "agent_credentials.access_token",
+        )
+        encrypted_refresh = encrypt_text(
+            refresh_token,
+            "agent_credentials.refresh_token",
+        )
         with get_connection() as conn:
             conn.execute(
                 """
                 INSERT INTO agent_credentials (
-                    id, device_id, access_token, refresh_token, updated_at
+                    id,
+                    device_id,
+                    access_token,
+                    refresh_token,
+                    updated_at
                 )
                 VALUES (1, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
@@ -70,8 +109,8 @@ class AgentAPIClient:
                 """,
                 (
                     device_id,
-                    access_token.encode("utf-8"),
-                    refresh_token.encode("utf-8"),
+                    encrypted_access,
+                    encrypted_refresh,
                     now_iso,
                 ),
             )
@@ -176,44 +215,116 @@ class AgentAPIClient:
     def enqueue_event(self, event: dict, event_id: str | None = None):
         eid = event_id or str(uuid.uuid4())
         now_iso = datetime.now(timezone.utc).isoformat()
+        payload = json.dumps(
+            event,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+        encrypted_payload = encrypt_text(
+            payload,
+            "agent.event_queue.payload",
+        )
+
         with get_connection() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO event_queue (event_id, payload, created_at, attempts)
+                INSERT OR IGNORE INTO event_queue
+                    (event_id, payload, created_at, attempts)
                 VALUES (?, ?, ?, 0)
                 """,
-                (eid, json.dumps(event), now_iso),
+                (eid, encrypted_payload, now_iso),
             )
 
     def flush_event_queue(self, batch_size: int | None = None) -> int:
         limit = batch_size or settings.event_batch_size
-        with get_connection() as conn:
-            rows = conn.execute(
-                "SELECT id, event_id, payload FROM event_queue ORDER BY id ASC LIMIT ?",
-                (limit,),
-            ).fetchall()
-
-        if not rows:
-            return 0
-
-        ids = [row["id"] for row in rows]
+        ids = []
         events = []
-        for row in rows:
-            ev = json.loads(row["payload"])
-            ev.setdefault("event_id", row["event_id"])
-            events.append(ev)
+        try:
+            with get_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, event_id, payload
+                    FROM event_queue
+                    ORDER BY id ASC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+
+                if not rows:
+                    return 0
+
+                for row in rows:
+                    raw_payload = row["payload"]
+
+                    if is_encrypted(raw_payload):
+                        encrypted_payload = raw_payload
+                    else:
+                        legacy_text = (
+                            raw_payload.decode("utf-8")
+                            if isinstance(raw_payload, bytes)
+                            else raw_payload
+                        )
+
+                        encrypted_payload = encrypt_text(
+                            legacy_text,
+                            "agent.event_queue.payload",
+                        )
+                        conn.execute(
+                            """
+                            UPDATE event_queue
+                            SET payload = ?
+                            WHERE id = ?
+                            """,
+                            (encrypted_payload, row["id"]),
+                        )
+
+                    payload_text = decrypt_text(
+                        encrypted_payload,
+                        "agent.event_queue.payload",
+                    )
+
+                    ev = json.loads(payload_text)
+
+                    if not isinstance(ev, dict):
+                        raise ValueError("Event payload must be an object")
+
+                    ev.setdefault("event_id", row["event_id"])
+
+                    events.append(ev)
+                    ids.append(row["id"])
+
+        except (CryptoError, ValueError, TypeError, UnicodeError) as exc:
+            raise APIClientError(
+                "Cannot decrypt or decode local event queue"
+            ) from exc
+
         try:
             self.send_events(events)
+
         except APIClientError:
             placeholders = ",".join("?" for _ in ids)
+
             with get_connection() as conn:
                 conn.execute(
-                    f"UPDATE event_queue SET attempts = attempts + 1 WHERE id IN ({placeholders})",
+                    f"""
+                    UPDATE event_queue
+                    SET attempts = attempts + 1
+                    WHERE id IN ({placeholders})
+                    """,
                     ids,
                 )
-            return 0
 
+            return 0
         placeholders = ",".join("?" for _ in ids)
+
         with get_connection() as conn:
-            conn.execute(f"DELETE FROM event_queue WHERE id IN ({placeholders})", ids)
+            conn.execute(
+                f"""
+                DELETE FROM event_queue
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            )
         return len(events)

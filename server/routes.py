@@ -127,20 +127,38 @@ def check_device_owner(device_id: str, user_id: int) -> str:
 
 
 def check_device_viewer(device_id: str, viewer: dict) -> str:
-    """Query-level ownership check supporting parent/admin and linked child-view (F5 anti-IDOR)."""
-    if viewer.get("role") == "child-view":
+    role = viewer.get("role")
+    if role == "child-view":
         linked_child = viewer.get("linked_child_id")
         if not linked_child:
-            raise HTTPException(status_code=403, detail="No child profile linked to this account")
+            raise HTTPException(
+                403,
+                "No child profile linked to this account"
+            )
         with get_connection() as conn:
             row = conn.execute(
-                "SELECT child_id FROM devices WHERE device_id = ? AND child_id = ?",
+                """
+                SELECT child_id
+                FROM devices
+                WHERE device_id = ? AND child_id = ?
+                """,
                 (device_id, linked_child),
             ).fetchone()
         if row is None:
-            raise HTTPException(status_code=403, detail="You cannot view this device")
+            raise HTTPException(
+                403,
+                "You cannot view this device"
+            )
         return row["child_id"]
-    return check_device_owner(device_id, viewer["user_id"])
+    if role == "admin":
+        raise HTTPException(
+            403,
+            "Admin cannot access family data through this endpoint"
+        )
+    if role == "parent":
+        return check_device_owner(device_id, viewer["user_id"])
+
+    raise HTTPException(403, "Insufficient permissions")
 
 
 def record_audit_log(
@@ -493,6 +511,8 @@ async def create_child_viewer_account(
 @router.get("/children")
 async def list_children(viewer: dict = Depends(get_current_viewer)):
     with get_connection() as conn:
+        if viewer["role"] == "admin":
+            raise HTTPException(403,"Admin cannot access family child lists")
         if viewer["role"] == "child-view":
             linked = viewer.get("linked_child_id")
             if not linked:

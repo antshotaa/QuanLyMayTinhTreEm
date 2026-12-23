@@ -709,7 +709,13 @@
         li.textContent = `${item.subject}: ${Math.round((item.total_sec || 0) / 60)} phút (${item.launches} lượt)`;
       });
       renderList("topDomainsList", summary.top_domains || [], (li, item) => {
-        li.textContent = `${item.subject}: ${item.queries} lượt truy cập`;
+          const seconds = Number(item.duration_sec || 0);
+          const minutes = Math.floor(seconds / 60);
+          const remainingSeconds = seconds % 60;
+
+          li.textContent =
+              `${item.subject}: ${item.queries} lượt truy cập` +
+              ` · ${minutes} phút ${remainingSeconds} giây`;
       });
       renderList("blockedCountsList", Object.entries(b), (li, [k, v]) => {
         const label = k === "blocked_domain" ? "Trang web bị chặn" : "Ứng dụng bị chặn";

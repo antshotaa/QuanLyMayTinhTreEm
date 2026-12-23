@@ -245,50 +245,50 @@ def get_current_parent(
     token, used_cookie = _extract_user_token(request, credentials)
     if not token:
         raise HTTPException(401, "Missing token")
-
     _enforce_csrf_if_cookie(request, used_cookie)
 
     payload = verify_token(token, "parent_access")
+
     if payload is None:
         raise HTTPException(401, "Invalid parent token")
 
     user = get_user_record(payload["user_id"])
-    if user is not None and user["role"] == "child-view":
-        raise HTTPException(403, "Insufficient permissions for child-view role")
+    if user is None:
+        raise HTTPException(401, "User account no longer exists")
 
-    return payload["user_id"]
-
+    if user["role"] != "parent":
+        raise HTTPException(
+            403,
+            "Only parent role can access this resource"
+        )
+    return user["id"]
 
 def get_current_viewer(
     request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(bearer),
 ) -> dict:
-    """Allow parent, child-view, and admin roles for read-only transparency endpoints."""
     token, used_cookie = _extract_user_token(request, credentials)
     if not token:
         raise HTTPException(401, "Missing token")
-
     _enforce_csrf_if_cookie(request, used_cookie)
 
     payload = verify_token(token, "parent_access")
+
     if payload is None:
         raise HTTPException(401, "Invalid token")
 
     user = get_user_record(payload["user_id"])
     if user is None:
-        return {
-            "user_id": payload["user_id"],
-            "username": "",
-            "role": "parent",
-            "linked_child_id": None,
-        }
+        raise HTTPException(401, "User account no longer exists")
+    allowed_roles = ("parent", "child-view", "admin")
+    if user["role"] not in allowed_roles:
+        raise HTTPException(403, "Unknown user role")
     return {
         "user_id": user["id"],
         "username": user["username"],
         "role": user["role"],
         "linked_child_id": user["linked_child_id"],
     }
-
 
 def get_current_agent(
     credentials: HTTPAuthorizationCredentials = Depends(bearer)
