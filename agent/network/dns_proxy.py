@@ -22,6 +22,8 @@ DOH_CANARY_DOMAINS = {
 SAFESEARCH_CNAME_MAP = {
     "www.google.com": "forcesafesearch.google.com",
     "google.com": "forcesafesearch.google.com",
+    "www.google.com.vn": "forcesafesearch.google.com",
+    "google.com.vn": "forcesafesearch.google.com",
     "www.bing.com": "strict.bing.com",
 }
 
@@ -64,7 +66,22 @@ def build_nxdomain_response(query: bytes) -> bytes:
     rd = flags & 0x0100
     resp_flags = 0x8000 | rd | 0x0080 | 0x0003  # QR=1, RA=1, RCODE=3 (NXDOMAIN)
     header = tx_id + struct.pack("!HHHHH", resp_flags, 1, 0, 0, 0)
-    # Copy the question section starting at offset 12
+    idx = 12
+    while idx < len(query) and query[idx] != 0:
+        idx += 1 + query[idx]
+    question_end = min(len(query), idx + 5)
+    return header + query[12:question_end]
+
+
+def build_nodata_response(query: bytes) -> bytes:
+    """Build a DNS NOERROR response with 0 answers (e.g. suppress AAAA for SafeSearch)."""
+    if len(query) < 12:
+        return b""
+    tx_id = query[:2]
+    flags = struct.unpack("!H", query[2:4])[0]
+    rd = flags & 0x0100
+    resp_flags = 0x8000 | rd | 0x0080  # QR=1, RA=1, RCODE=0 (NOERROR)
+    header = tx_id + struct.pack("!HHHHH", resp_flags, 1, 0, 0, 0)
     idx = 12
     while idx < len(query) and query[idx] != 0:
         idx += 1 + query[idx]
@@ -188,13 +205,17 @@ class LocalDNSProxy:
         if self.on_event and sld:
             self.on_event("domain_query", sld)
 
-        if qtype == 1 and domain in SAFESEARCH_CNAME_MAP:
-            try:
-                target = SAFESEARCH_CNAME_MAP[domain]
-                ipv4 = socket.gethostbyname(target)
-                return build_a_record_response(packet, ipv4)
-            except OSError:
-                pass
+        if domain in SAFESEARCH_CNAME_MAP:
+            # Force IPv4 SafeSearch and prevent IPv6 AAAA bypass
+            if qtype == 28:  # AAAA
+                return build_nodata_response(packet)
+            if qtype == 1:  # A
+                try:
+                    target = SAFESEARCH_CNAME_MAP[domain]
+                    ipv4 = socket.gethostbyname(target)
+                    return build_a_record_response(packet, ipv4)
+                except OSError:
+                    pass
 
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upstream:
             upstream.settimeout(3.0)
