@@ -2,6 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from agent.config import settings
 
+
 @contextmanager
 def get_connection():
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -49,6 +50,17 @@ def init_db():
                 payload TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS usage_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                current_date TEXT NOT NULL,
+                used_sec REAL NOT NULL DEFAULT 0.0,
+                extra_sec REAL NOT NULL DEFAULT 0.0,
+                updated_at TEXT NOT NULL
             )
             """
         )
