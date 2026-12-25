@@ -1,6 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime
 import time
 from typing import Callable
+
+from agent.storage.local_store import get_connection, init_db
 
 
 WARNING_THRESHOLDS_SEC = (600, 300, 60)  # 10 min, 5 min, 1 min
@@ -8,7 +10,7 @@ CLOCK_TAMPER_THRESHOLD_SEC = 300  # 5 minutes backward/forward jump
 
 
 class UsageTracker:
-    """Tracks active screen time using a monotonic clock to prevent clock tampering (F1/M6)."""
+    """Tracks active screen time using a monotonic clock and persists daily quota locally (F1/M6)."""
 
     def __init__(
         self,
@@ -18,6 +20,7 @@ class UsageTracker:
         grace_period_sec: int = 60,
         on_event: Callable[[str, str, int], None] | None = None,
         on_lock_action: Callable[[str], None] | None = None,
+        persist: bool = True,
     ):
         self.daily_limit_minutes = daily_limit_minutes
         self.weekend_limit_minutes = weekend_limit_minutes
@@ -25,17 +28,66 @@ class UsageTracker:
         self.grace_period_sec = grace_period_sec
         self.on_event = on_event
         self.on_lock_action = on_lock_action
+        self.persist = persist
 
         self._used_sec: float = 0.0
         self._extra_sec: float = 0.0
         self._last_tick_mono: float = time.monotonic()
         self._last_wall_ts: float = time.time()
-        self._current_date: str = datetime.now(timezone.utc).date().isoformat()
+        self._last_persist_mono: float = self._last_tick_mono
+        self._current_date: str = self._today_local_iso()
         self._warned_thresholds: set[int] = set()
         self._grace_started_mono: float | None = None
         self._locked: bool = False
         self._lock_reason: str = ""
         self.clock_tamper_detected: bool = False
+
+        if self.persist:
+            init_db()
+            self._load_state()
+
+    @staticmethod
+    def _today_local_iso() -> str:
+        """Use local system date (e.g. Asia/Ho_Chi_Minh UTC+7) instead of UTC for daily rollover."""
+        return datetime.now().astimezone().date().isoformat()
+
+    def _load_state(self):
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT current_date, used_sec, extra_sec FROM usage_state WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return
+        saved_date = str(row["current_date"])
+        today = self._today_local_iso()
+        if saved_date == today:
+            self._current_date = saved_date
+            self._used_sec = float(row["used_sec"] or 0.0)
+            self._extra_sec = float(row["extra_sec"] or 0.0)
+        elif saved_date > today:
+            # Clock was turned backward across midnight; keep previous usage to prevent bypass
+            self._current_date = saved_date
+            self._used_sec = float(row["used_sec"] or 0.0)
+            self._extra_sec = float(row["extra_sec"] or 0.0)
+            self.clock_tamper_detected = True
+
+    def _save_state(self):
+        if not self.persist:
+            return
+        now_iso = datetime.now().astimezone().isoformat()
+        with get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO usage_state (id, current_date, used_sec, extra_sec, updated_at)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    current_date = excluded.current_date,
+                    used_sec = excluded.used_sec,
+                    extra_sec = excluded.extra_sec,
+                    updated_at = excluded.updated_at
+                """,
+                (self._current_date, float(self._used_sec), float(self._extra_sec), now_iso),
+            )
 
     def update_limits(self, daily_limit_minutes: int, weekend_limit_minutes: int | None = None):
         self.daily_limit_minutes = daily_limit_minutes
@@ -44,7 +96,7 @@ class UsageTracker:
         )
 
     def current_limit_sec(self, now: datetime | None = None) -> int:
-        dt = now or datetime.now()
+        dt = now or datetime.now().astimezone()
         is_weekend = dt.weekday() >= 5
         limit_min = self.weekend_limit_minutes if is_weekend else self.daily_limit_minutes
         return int(limit_min * 60 + self._extra_sec)
@@ -66,14 +118,17 @@ class UsageTracker:
         return self._lock_reason
 
     def sync_server_time(self, server_time_iso: str, clock_skew_sec: int):
-        """Use trusted server date for daily rollover and flag large clock tampering (M6)."""
+        """Use trusted server date (converted to local timezone) for daily rollover and flag tampering."""
         if abs(clock_skew_sec) >= CLOCK_TAMPER_THRESHOLD_SEC:
             self.clock_tamper_detected = True
             if self.on_event:
                 self.on_event("quota_warning", f"clock_skew_detected:{clock_skew_sec}s", abs(clock_skew_sec))
         try:
-            server_date = datetime.fromisoformat(server_time_iso).date().isoformat()
-            # Only roll over forward when server confirms a newer calendar day
+            server_dt = datetime.fromisoformat(server_time_iso)
+            if server_dt.tzinfo is not None:
+                server_date = server_dt.astimezone().date().isoformat()
+            else:
+                server_date = server_dt.date().isoformat()
             if server_date > self._current_date:
                 self._reset_daily_counters(server_date)
         except ValueError:
@@ -87,18 +142,21 @@ class UsageTracker:
         self._grace_started_mono = None
         self._locked = False
         self._lock_reason = ""
+        self._save_state()
 
     def add_extra_minutes(self, minutes: int, reason: str = "Parent granted extra time"):
         self._extra_sec += max(0, minutes) * 60
         self._locked = False
         self._grace_started_mono = None
         self._lock_reason = ""
+        self._save_state()
         if self.on_event:
             self.on_event("override_granted", reason, minutes * 60)
 
     def force_lock(self, reason: str = "Locked by parent"):
         self._locked = True
         self._lock_reason = reason
+        self._save_state()
         if self.on_event:
             self.on_event("locked", reason, 0)
         if self.on_lock_action:
@@ -108,6 +166,7 @@ class UsageTracker:
         self._locked = False
         self._grace_started_mono = None
         self._lock_reason = ""
+        self._save_state()
         if self.on_event:
             self.on_event("override_granted", reason, 0)
 
@@ -125,8 +184,8 @@ class UsageTracker:
             if self.on_event:
                 self.on_event("quota_warning", "system_clock_tampered", int(abs(wall_delta - elapsed)))
 
-        # Only advance calendar day forward (never reset quota if user turns clock backward!)
-        today = datetime.now(timezone.utc).date().isoformat()
+        # Only advance calendar day forward using local timezone
+        today = self._today_local_iso()
         if today > self._current_date and not self.clock_tamper_detected:
             self._reset_daily_counters(today)
 
@@ -134,6 +193,10 @@ class UsageTracker:
             return
 
         self._used_sec += elapsed
+        if now_mono - self._last_persist_mono >= 15.0:
+            self._save_state()
+            self._last_persist_mono = now_mono
+
         remaining = self.remaining_seconds
 
         for threshold in WARNING_THRESHOLDS_SEC:
