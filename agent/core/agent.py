@@ -34,6 +34,9 @@ class OpenGuardAgent:
         self._notif_lock = threading.Lock()
         self._notifications: deque[dict] = deque(maxlen=50)
         self._recent_requests: deque[dict] = deque(maxlen=15)
+        self._processed_command_ids: deque[str] = deque(maxlen=200)
+        self._processed_command_set: set[str] = set()
+        self._schedule_locked: bool = False
 
         self.dns_proxy = LocalDNSProxy(
             listen_port=dns_port,
@@ -187,7 +190,16 @@ class OpenGuardAgent:
                     hb["server_time"], int(hb.get("clock_skew_sec", 0))
                 )
             for cmd in hb.get("commands", []):
+                cmd_id = str(cmd.get("id") or cmd.get("command_id") or "")
+                if cmd_id and cmd_id in self._processed_command_set:
+                    continue
                 self.enforcer.handle_command(cmd)
+                if cmd_id:
+                    if len(self._processed_command_ids) >= self._processed_command_ids.maxlen:
+                        oldest = self._processed_command_ids.popleft()
+                        self._processed_command_set.discard(oldest)
+                    self._processed_command_ids.append(cmd_id)
+                    self._processed_command_set.add(cmd_id)
             if hb.get("policy_outdated"):
                 policy = self.api.fetch_policy()
                 self.enforcer.apply_policy(policy, verify=True)
@@ -203,14 +215,25 @@ class OpenGuardAgent:
 
         last_heartbeat = 0.0
         while not self._stop_event.is_set():
+            session_locked = is_workstation_locked()
             self.process_monitor.poll_once()
             self.usage_tracker.tick(
                 idle_sec=get_idle_seconds(),
-                session_locked=is_workstation_locked(),
+                session_locked=session_locked,
             )
 
-            if not self.enforcer.is_within_allowed_schedule() and not self.usage_tracker.is_locked:
-                self.usage_tracker.force_lock("Ngoài khung giờ cho phép trong lịch tuần")
+            in_schedule = self.enforcer.is_within_allowed_schedule()
+            if not in_schedule:
+                if not self.usage_tracker.is_locked:
+                    self._schedule_locked = True
+                    self.usage_tracker.force_lock("Ngoài khung giờ cho phép trong lịch tuần")
+            elif self._schedule_locked and self.usage_tracker.is_locked:
+                self._schedule_locked = False
+                self.usage_tracker.force_unlock("Đã đến khung giờ cho phép trong lịch tuần")
+
+            # Re-enforce OS lock if agent is in locked state but child unlocked Windows manually
+            if self.usage_tracker.is_locked and not session_locked and self.enforce_os_lock:
+                lock_workstation(dry_run=False)
 
             now = time.monotonic()
             if now - last_heartbeat >= settings.heartbeat_interval:
