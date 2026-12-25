@@ -159,6 +159,11 @@ class PolicyEnforcer:
         self.current_policy = policy
         self.current_version = int(policy.get("policy_version", 1))
         self.dns_proxy.update_blocked_domains(policy.get("blocked_domains", []))
+        blocked_categories = policy.get("blocked_categories")
+        if blocked_categories is not None:
+            self.dns_proxy.update_blocked_categories(blocked_categories)
+        else:
+            self.dns_proxy.apply_age_6_11_default_policy()
         self.process_monitor.update_rules(policy.get("blocked_apps", []))
         self.usage_tracker.update_limits(
             daily_limit_minutes=int(policy.get("daily_limit_minutes", 120)),
