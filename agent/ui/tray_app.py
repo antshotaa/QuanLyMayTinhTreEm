@@ -112,7 +112,7 @@ class TrayTransparencyUI:
             pystray.MenuItem("Hôm nay em đã dùng gì (Báo cáo)", lambda icon, item: self._open_dashboard()),
             pystray.MenuItem("Xin thêm giờ", lambda icon, item: self._schedule_ui(self._handle_request_time)),
             pystray.MenuItem("Em nghĩ trang này bị chặn nhầm", lambda icon, item: self._schedule_ui(self._handle_false_block)),
-            pystray.MenuItem("Đóng giao diện", lambda icon, item: self._schedule_ui(self._quit)),
+            pystray.MenuItem("Thu gọn cửa sổ", lambda icon, item: self._schedule_ui(self._hide_window)),
         )
         self._tray_icon = pystray.Icon("OpenGuardKids", image, "OpenGuard Kids — Đồng hành cùng em", menu)
         threading.Thread(target=self._tray_icon.run, name="ogk-tray-icon", daemon=True).start()
@@ -124,6 +124,10 @@ class TrayTransparencyUI:
     def _show_window(self):
         if self._root is not None:
             self._root.after(0, lambda: (self._root.deiconify(), self._root.lift()))
+
+    def _hide_window(self):
+        if self._root is not None:
+            self._root.withdraw()
 
     def _open_dashboard(self):
         webbrowser.open(self.dashboard_url)
@@ -300,6 +304,8 @@ class TrayTransparencyUI:
                         item.get("reason", ""),
                         parent=self._root,
                     )
+                    if kind == "override_granted":
+                        self._refresh_status()
         except Exception:
             pass
         self._root.after(2000, self._poll_notifications)
