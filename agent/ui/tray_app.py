@@ -268,8 +268,14 @@ class TrayTransparencyUI:
             if data.get("is_locked"):
                 reason = data.get("lock_reason") or "Đã hết giờ"
                 self._status_var.set(f"Trạng thái: Đang tạm khóa ({reason})")
+            if not data.get("dns_filter_active"):
+                error = data.get("dns_filter_error") or "Kiểm tra quyền Administrator."
+                self._status_var.set(f"Cảnh báo: Lọc website chưa hoạt động. {error}")
+            elif data.get("is_locked"):
+                reason = data.get("lock_reason") or "Đã hết giờ"
+                self._status_var.set(f"Trạng thái: Đang tạm khóa ({reason})")
             else:
-                self._status_var.set("Trạng thái: Đang cho phép sử dụng")
+                self._status_var.set("Trạng thái: Đang cho phép sử dụng • Lọc website đang bật")
 
             if self._requests_box is not None:
                 self._requests_box.delete(0, "end")

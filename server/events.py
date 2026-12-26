@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from pydantic import BaseModel
 from server.database import get_connection
+from agent.api.crypto import encrypt_text
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -16,6 +17,7 @@ allowed_event = Literal[
     "locked",
     "unlock_request",
     "override_granted",
+    "false_block",
 ]
 
 class Event(BaseModel):
@@ -197,25 +199,25 @@ def process_locked(event: Event):
         conn.commit()
     increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
 
-def process_unlock_request(event: Event):
+def process_unlock_request(event: Event, request_type: str = "extra_time"):
     save_event_log(event)
     requested_vn = to_vn_time(event.ts).isoformat()
+    encrypted_reason = encrypt_text("unlock_requests.reason", event.subject)
+
     with get_connection() as conn:
         conn.execute(
             """
-            INSERT INTO unlock_requests (device_id, child_id, reason, policy_id, status, requested_at)
-            VALUES (?, ?, ?, ?, 'Pending', ?)
+            INSERT INTO unlock_requests (device_id, child_id, reason, policy_id, status, requested_at, request_type)
+            VALUES (?, ?, ?, ?, 'Pending', ?, ?)
             """,
-            (
-                event.device_id,
-                event.child_id,
-                event.subject,
-                event.policy_id,
-                requested_vn,
-            ),
+            (event.device_id, event.child_id, encrypted_reason, event.policy_id, requested_vn, request_type),
         )
         conn.commit()
+
     increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
+
+def process_false_block(event: Event):
+    process_unlock_request(event, "false_block")
 
 def process_override_granted(event: Event):
     save_event_log(event)
@@ -265,6 +267,8 @@ def process_event(event: Event) -> bool:
             process_unlock_request(event)
         elif event.type == "override_granted":
             process_override_granted(event)
+        elif event.type == "false_block":
+            process_false_block(event)
         return True
     except sqlite3.IntegrityError:
         return False

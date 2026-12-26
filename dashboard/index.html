@@ -723,41 +723,50 @@
       });
 
       renderList("unlockRequestsList", summary.unlock_requests || [], (li, req) => {
+        const oldFalseBlock = (req.reason || "").startsWith("false_block:");
+        const isFalseBlock = req.request_type === "false_block" || oldFalseBlock;
+        const reason = oldFalseBlock ? req.reason.slice(12) : req.reason;
+
         const badge = document.createElement("span");
         badge.className = `badge ${
-          req.status === "Approved" ? "badge-ok" : req.status === "Rejected" ? "badge-no" : "badge-wait"
+            req.status === "Approved" || req.status === "Reviewed"
+                ? "badge-ok"
+                : req.status === "Rejected" ? "badge-no" : "badge-wait"
         }`;
-        badge.textContent = req.status;
+        badge.textContent = req.status === "Reviewed" ? "Đã xem" : req.status;
+
         li.appendChild(badge);
-        li.appendChild(document.createTextNode(` ${req.reason} `));
+        li.appendChild(document.createTextNode(
+            isFalseBlock ? ` Báo chặn nhầm: ${reason} ` : ` Xin thêm giờ: ${reason} `
+        ));
 
-        if (req.status === "Pending" && currentSession && currentSession.role !== "child-view") {
-          const approve = document.createElement("button");
-          approve.textContent = "Duyệt +15p";
-          approve.className = "secondary small";
-          approve.style.marginLeft = "6px";
-          approve.onclick = async () => {
-            await apiFetch(`/unlock-requests/${req.id}/decision`, {
-              method: "POST",
-              body: JSON.stringify({ decision: "Approved", minutes: 15 }),
-            });
-            await loadDeviceDetails(deviceId);
-          };
+        if (req.status !== "Pending" || !currentSession || currentSession.role === "child-view") return;
 
-          const reject = document.createElement("button");
-          reject.textContent = "Từ chối";
-          reject.className = "danger small";
-          reject.style.marginLeft = "4px";
-          reject.onclick = async () => {
-            await apiFetch(`/unlock-requests/${req.id}/decision`, {
-              method: "POST",
-              body: JSON.stringify({ decision: "Rejected", minutes: 15 }),
-            });
-            await loadDeviceDetails(deviceId);
-          };
-          li.append(approve, reject);
+        const addButton = (label, decision, className) => {
+            const btn = document.createElement("button");
+            btn.textContent = label;
+            btn.className = `${className} small`;
+            btn.style.marginLeft = "5px";
+
+            btn.onclick = async () => {
+                await apiFetch(`/unlock-requests/${req.id}/decision`, {
+                    method: "POST",
+                    body: JSON.stringify({ decision, minutes: 15 }),
+                });
+                await loadDeviceDetails(deviceId);
+            };
+
+            li.appendChild(btn);
+        };
+
+        if (isFalseBlock) {
+            addButton("Đánh dấu đã xem", "Reviewed", "secondary");
+            addButton("Đóng", "Rejected", "danger");
+        } else {
+            addButton("Duyệt +15p", "Approved", "secondary");
+            addButton("Từ chối", "Rejected", "danger");
         }
-      });
+    });
 
       const tbody = $("auditTableBody");
       tbody.replaceChildren();

@@ -77,7 +77,7 @@ class LocalIPCServer:
                     return
                 if self.path == "/report-false-block":
                     subject = str(data.get("subject", "")).strip() or "Báo chặn nhầm"
-                    parent._on_child_request("unlock_request", f"false_block:{subject}")
+                    parent._on_child_request("false_block", subject)
                     self._send_json(202, {"status": "queued", "subject": subject})
                     return
                 self._send_json(404, {"detail": "Not found"})
