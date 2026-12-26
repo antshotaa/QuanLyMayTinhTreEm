@@ -92,6 +92,29 @@
     #pendingPanel { display: none; background: var(--green-soft); border: 1px solid #b7e4c7; }
     #history { padding-left: 20px; margin-bottom: 0; }
     #history li { margin: 7px 0; }
+    #remoteLockOverlay[hidden] { display: none !important; }
+    #remoteLockOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: rgba(12, 25, 38, .97);
+      color: #fff;
+      text-align: center;
+    }
+    #remoteLockOverlay .lock-panel {
+      width: min(520px, 100%);
+      padding: 30px 24px;
+      border: 1px solid rgba(255,255,255,.18);
+      border-radius: 18px;
+      background: #17364d;
+      box-shadow: 0 18px 60px rgba(0,0,0,.35);
+    }
+    #remoteLockOverlay h1 { margin: 0 0 12px; font-size: clamp(1.5rem, 4vw, 2.2rem); }
+    #remoteLockOverlay p { color: #e5eef5; }
+    #remoteLockOverlay .lock-mark { font-size: 3rem; margin-bottom: 12px; }
     .pill {
       display: inline-block;
       padding: 3px 9px;
@@ -107,6 +130,15 @@
   </style>
 </head>
 <body>
+  <div id="remoteLockOverlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="remoteLockTitle">
+    <div class="lock-panel">
+      <div class="lock-mark" aria-hidden="true">&#128274;</div>
+      <h1 id="remoteLockTitle">OpenGuard Kids đã tạm khóa chế độ thử nghiệm</h1>
+      <p id="remoteLockReason">Phụ huynh đã yêu cầu tạm khóa.</p>
+      <p>Hãy chờ phụ huynh mở khóa hoặc cấp thêm thời gian sử dụng.</p>
+      <small>Đây là màn hình khóa mô phỏng trong Browser Test Mode, không khóa Windows hoặc các tab/trình duyệt khác.</small>
+    </div>
+  </div>
   <header>
     <div>
       <h1>OpenGuard Kids</h1>
@@ -160,6 +192,10 @@
     let finishingVisit = false;
     let openingWebsite = false;
     let activeDeviceId = "";
+    let controlPollTimer = null;
+    let controlPollBusy = false;
+    let remoteBrowserLocked = false;
+    let lastControlCommandId = -1;
 
     function getCookie(name) {
       const prefix = `${name}=`;
@@ -202,6 +238,51 @@
       const el = document.getElementById("status");
       el.textContent = message;
       el.className = kind;
+    }
+
+    function setRemoteBrowserLock(locked, reason = "") {
+      const overlay = document.getElementById("remoteLockOverlay");
+      const reasonEl = document.getElementById("remoteLockReason");
+      const nextLocked = Boolean(locked);
+      const changed = nextLocked !== remoteBrowserLocked;
+      remoteBrowserLocked = nextLocked;
+
+      overlay.hidden = !remoteBrowserLocked;
+      reasonEl.textContent = reason || "Phụ huynh đã yêu cầu tạm khóa.";
+      document.body.setAttribute("data-remote-locked", remoteBrowserLocked ? "true" : "false");
+
+      if (remoteBrowserLocked) {
+        document.querySelectorAll("main button, main input").forEach((el) => {
+          el.disabled = true;
+        });
+        if (changed) showStatus("Phụ huynh đã khóa chế độ thử trình duyệt.", "error");
+      } else {
+        // Restore the normal pending-visit button state after an unlock/add-time command.
+        setPendingVisit(getPendingVisit());
+        if (changed) showStatus("Phụ huynh đã mở khóa hoặc cấp thêm thời gian.", "ok");
+      }
+    }
+
+    async function pollRemoteBrowserControl() {
+      if (!activeDeviceId || controlPollBusy || document.visibilityState === "hidden") return;
+      controlPollBusy = true;
+      try {
+        const state = await apiFetch("/browser-test/control-state");
+        if (state.device_id !== activeDeviceId) return;
+        lastControlCommandId = Number(state.command_id || 0);
+        setRemoteBrowserLock(Boolean(state.locked), state.reason || "");
+      } catch (error) {
+        // Do not remove an already displayed lock overlay if polling temporarily fails.
+        console.warn("Không đồng bộ được trạng thái khóa Browser Test:", error);
+      } finally {
+        controlPollBusy = false;
+      }
+    }
+
+    function startRemoteBrowserControlPolling() {
+      if (controlPollTimer !== null) clearInterval(controlPollTimer);
+      pollRemoteBrowserControl();
+      controlPollTimer = setInterval(pollRemoteBrowserControl, 1500);
     }
 
     function normalizeUrl(value) {
@@ -282,6 +363,10 @@
     }
 
     async function openWebsite(value) {
+      if (remoteBrowserLocked) {
+        showStatus("Chế độ thử trình duyệt đang bị phụ huynh khóa.", "error");
+        return;
+      }
       if (getPendingVisit()) {
         showStatus("Hãy kết thúc lượt truy cập hiện tại trước.", "error");
         return;
@@ -375,6 +460,7 @@
           `Đang thử nghiệm với hồ sơ ${session.linked_child_id} trên thiết bị ${activeDeviceId}. ` +
           `Đã tải chính sách phiên bản ${policy.policy_version}; có ${Array.isArray(policy.blocked_domains) ? policy.blocked_domains.length : 0} mục tên miền bị chặn.`;
         setPendingVisit(getPendingVisit());
+        startRemoteBrowserControlPolling();
       } catch (error) {
         document.getElementById("accountInfo").textContent =
           `Chưa đăng nhập hoặc phiên đã hết hạn (${error.message}). Hãy đăng nhập tài khoản trẻ tại Dashboard trước.`;
@@ -399,7 +485,10 @@
     window.addEventListener("focus", finishPendingVisit);
     window.addEventListener("pageshow", finishPendingVisit);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") finishPendingVisit();
+      if (document.visibilityState === "visible") {
+        finishPendingVisit();
+        pollRemoteBrowserControl();
+      }
     });
 
     initialize();

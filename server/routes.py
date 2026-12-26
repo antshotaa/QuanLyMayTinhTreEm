@@ -69,6 +69,8 @@ class SimpleIPRateLimiter:
 
 
 auth_rate_limiter = SimpleIPRateLimiter(max_requests=30, window_seconds=60)
+# Browser Test polls control state periodically; keep this separate from write/auth limits.
+browser_control_rate_limiter = SimpleIPRateLimiter(max_requests=120, window_seconds=60)
 browser_test_domain_classifier = DomainClassifier()
 
 
@@ -356,6 +358,62 @@ async def read_browser_test_policy(
         "device_id": device_id,
         "policy_version": policy.policy_version,
         "blocked_domains": policy.blocked_domains,
+    }
+
+
+@router.get("/browser-test/control-state")
+async def read_browser_test_control_state(
+    request: Request,
+    viewer: dict = Depends(get_current_viewer),
+):
+    """Return the latest parent lock command for the authenticated Browser Test child.
+
+    This is a browser-only simulation. Real Windows enforcement is performed by the Agent.
+    """
+    child_id = get_browser_test_child(viewer)
+    client_ip = request.client.host if request.client else "unknown"
+    browser_control_rate_limiter.check(f"browser-control:{client_ip}:{child_id}")
+
+    device_id, _policy = get_browser_test_device_and_policy(child_id)
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT id, command, payload, created_at
+            FROM device_commands
+            WHERE device_id = ?
+              AND command IN ('lock', 'unlock', 'add_time')
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (device_id,),
+        ).fetchone()
+
+    if row is None:
+        return {
+            "device_id": device_id,
+            "locked": False,
+            "command_id": 0,
+            "command": None,
+            "reason": "",
+            "updated_at": None,
+            "mode": "browser-test-simulation",
+        }
+
+    try:
+        payload = json.loads(row["payload"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        payload = {}
+
+    command = row["command"]
+    return {
+        "device_id": device_id,
+        "locked": command == "lock",
+        "command_id": int(row["id"]),
+        "command": command,
+        "reason": str(payload.get("reason") or "Phụ huynh đã khóa chế độ thử trình duyệt."),
+        "minutes": int(payload.get("minutes") or 0),
+        "updated_at": row["created_at"],
+        "mode": "browser-test-simulation",
     }
 
 
