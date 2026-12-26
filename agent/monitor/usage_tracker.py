@@ -114,7 +114,29 @@ class UsageTracker:
     @property
     def remaining_seconds(self) -> int:
         return max(0, self.current_limit_sec() - self.used_seconds)
+    @property
+    def extra_seconds_remaining(self) -> int:
+        """Số giây thuộc phần thời gian được cộng thêm vẫn còn."""
+        dt = datetime.now().astimezone()
+        is_weekend = dt.weekday() >= 5
 
+        base_limit_minutes = (
+            self.weekend_limit_minutes
+            if is_weekend
+            else self.daily_limit_minutes
+        )
+        base_remaining = max(
+            0,
+            base_limit_minutes * 60 - self.used_seconds
+        )
+        total_remaining = self.remaining_seconds
+        return max(0, total_remaining - base_remaining)
+    
+    @property
+    def has_extra_time(self) -> bool:
+        """Kiểm tra còn thời gian được phụ huynh cộng thêm hay không."""
+        return self.extra_seconds_remaining > 0
+    
     @property
     def is_locked(self) -> bool:
         return self._locked

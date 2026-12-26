@@ -212,10 +212,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     finally:
-        # 7. Clean shutdown
+        # 7. Báo dừng trước, đợi worker kết thúc rồi mới khôi phục DNS.
+        agent._stop_event.set()
+        worker.join(timeout=10)
+
+        # Nếu worker vẫn chưa dừng, cảnh báo thay vì giả định đã dừng an toàn.
+        if worker.is_alive():
+            print(
+                "CẢNH BÁO: Agent worker chưa dừng hoàn toàn. "
+                "Cần kiểm tra trạng thái DNS Windows.",
+                file=sys.stderr,
+            )
+
         agent.stop()
         ipc.stop()
-        worker.join(timeout=5)
 
         print("OpenGuard Kids Agent đã dừng.")
 

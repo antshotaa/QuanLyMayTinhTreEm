@@ -236,6 +236,11 @@ class OpenGuardAgent:
             self.dns_proxy.start()
             try:
                 self._windows_dns_active = self.windows_dns.apply()
+                if self._stop_event.is_set():
+                    self.windows_dns.restore()
+                    self._windows_dns_active = False
+                    self.dns_proxy.stop()
+                    return
                 self._push_notification(
                     kind="dns_filter_active",
                     title="Đã bật lọc website toàn hệ thống",
@@ -251,6 +256,7 @@ class OpenGuardAgent:
                 )
                 print(f"Cảnh báo: {message}")
                 self._windows_dns_active = False
+                
                 self._push_notification(
                     kind="dns_filter_warning",
                     title="Chưa bật được lọc website toàn hệ thống",
@@ -279,13 +285,27 @@ class OpenGuardAgent:
             )
 
             in_schedule = self.enforcer.is_within_allowed_schedule()
-            if not in_schedule:
+            schedule_lock_reason = "Ngoài khung giờ cho phép trong lịch tuần"
+            if not in_schedule and self.usage_tracker.has_extra_time:
+                # Còn thời gian được cộng thêm: cho phép vượt lịch tuần
+                self._schedule_locked = False
+
+            elif not in_schedule:
                 if not self.usage_tracker.is_locked:
                     self._schedule_locked = True
-                    self.usage_tracker.force_lock("Ngoài khung giờ cho phép trong lịch tuần")
-            elif self._schedule_locked and self.usage_tracker.is_locked:
+                    self.usage_tracker.force_lock(schedule_lock_reason)
+
+            elif self._schedule_locked:
+                # Chỉ mở khóa nếu nguyên nhân khóa thực sự là lịch tuần
+                if (
+                    self.usage_tracker.is_locked
+                    and self.usage_tracker.lock_reason == schedule_lock_reason
+                ):
+                    self.usage_tracker.force_unlock(
+                        "Đã đến khung giờ cho phép trong lịch tuần"
+                    )
+
                 self._schedule_locked = False
-                self.usage_tracker.force_unlock("Đã đến khung giờ cho phép trong lịch tuần")
 
             # Re-enforce OS lock if agent is in locked state but child unlocked Windows manually
             if self.usage_tracker.is_locked and not session_locked and self.enforce_os_lock:
@@ -301,6 +321,7 @@ class OpenGuardAgent:
     def stop(self):
         self._stop_event.set()
         self.command_listener.stop()
+        self.process_monitor.stop()
         try:
             self.windows_dns.restore()
             self._windows_dns_active = False

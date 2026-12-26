@@ -4,6 +4,10 @@ import subprocess
 import threading
 import time
 from typing import Callable
+import ctypes
+from ctypes import wintypes
+
+from agent.monitor.windows_platform import get_idle_seconds
 
 try:
     import psutil  # type: ignore
@@ -33,7 +37,8 @@ class ProcessMonitor:
         self._blocked_names: set[str] = set()
         self._blocked_hashes: set[str] = set()
         self._hash_cache: dict[tuple[str, float], str] = {}
-        self._active_procs: dict[int, tuple[str, float]] = {}
+        self._foreground_name: str | None = None
+        self._foreground_started_mono: float | None = None
         self._lock = threading.RLock()
 
     def update_rules(self, blocked_apps: list[str]):
@@ -120,37 +125,123 @@ class ProcessMonitor:
 
     def poll_once(self):
         now_mono = time.monotonic()
-        current_pids: dict[int, str] = {}
 
         with self._lock:
             blocked_names = set(self._blocked_names)
             blocked_hashes = set(self._blocked_hashes)
 
+        # Vẫn quét tất cả tiến trình để thực thi chính sách chặn.
         for pid, name, exe_path in self._iter_processes():
+
             if name in PROTECTED_SYSTEM_PROCS:
                 continue
 
             is_blocked = name in blocked_names
+
             if not is_blocked and exe_path and blocked_hashes:
                 digest = self.compute_sha256(exe_path)
+
                 if digest and digest in blocked_hashes:
                     is_blocked = True
 
             if is_blocked:
                 self._terminate_pid(pid)
+
                 if self.on_event:
                     self.on_event("blocked_app", name, 0)
-                continue
 
-            current_pids[pid] = name
-            if pid not in self._active_procs:
-                self._active_procs[pid] = (name, now_mono)
-                if self.on_event:
-                    self.on_event("app_start", name, 0)
+        # Chỉ thống kê ứng dụng đang thực sự ở foreground.
+        foreground_name = self._get_foreground_process_name()
 
-        ended = [pid for pid in self._active_procs if pid not in current_pids]
-        for pid in ended:
-            name, start_mono = self._active_procs.pop(pid)
-            duration = max(0, int(now_mono - start_mono))
-            if self.on_event:
-                self.on_event("app_stop", name, duration)
+        self._set_foreground_app(
+            foreground_name,
+            now_mono,
+        )
+    @staticmethod
+    def _get_foreground_process_name() -> str | None:
+        if os.name != "nt" or psutil is None:
+            return None
+
+        # Không ghi nhận thời gian khi người dùng không hoạt động.
+        if get_idle_seconds() >= 300:
+            return None
+
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+            get_foreground_window = user32.GetForegroundWindow
+            get_foreground_window.argtypes = []
+            get_foreground_window.restype = wintypes.HWND
+
+            get_window_thread_process_id = user32.GetWindowThreadProcessId
+            get_window_thread_process_id.argtypes = [
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            get_window_thread_process_id.restype = wintypes.DWORD
+
+            hwnd = get_foreground_window()
+            if not hwnd:
+                return None
+
+            pid = wintypes.DWORD()
+
+            thread_id = get_window_thread_process_id(
+                hwnd,
+                ctypes.byref(pid),
+            )
+
+            if not thread_id or not pid.value:
+                return None
+
+            name = psutil.Process(pid.value).name().lower()
+
+            ignored = PROTECTED_SYSTEM_PROCS | {
+                "lockapp.exe",
+                "logonui.exe",
+                "winlogon.exe",
+            }
+
+            if name in ignored:
+                return None
+
+            return name
+
+        except Exception:
+            return None
+
+
+    def _set_foreground_app(self, new_name: str | None, now_mono: float):
+        if new_name == self._foreground_name:
+            return
+
+        # Kết thúc phiên ứng dụng trước.
+        if (
+            self._foreground_name
+            and self._foreground_started_mono is not None
+        ):
+            duration = max(
+                0,
+                int(now_mono - self._foreground_started_mono),
+            )
+
+            if duration > 0 and self.on_event:
+                self.on_event(
+                    "app_stop",
+                    self._foreground_name,
+                    duration,
+                )
+
+        self._foreground_name = new_name
+        self._foreground_started_mono = (
+            now_mono if new_name else None
+        )
+
+        # Bắt đầu phiên ứng dụng mới.
+        if new_name and self.on_event:
+            self.on_event("app_start", new_name, 0)
+
+
+    def stop(self):
+        """Đóng phiên ứng dụng foreground khi Agent dừng."""
+        self._set_foreground_app(None, time.monotonic())

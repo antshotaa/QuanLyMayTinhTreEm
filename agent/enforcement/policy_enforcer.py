@@ -174,14 +174,24 @@ class PolicyEnforcer:
 
     def is_within_allowed_schedule(self, now: datetime | None = None) -> bool:
         schedule = self.current_policy.get("schedule") or []
+
         if len(schedule) != 7:
             return True
+
         dt = now or datetime.now()
         day_slots = schedule[dt.weekday()]
+
         if len(day_slots) != 48:
             return True
+
         slot_index = dt.hour * 2 + (1 if dt.minute >= 30 else 0)
-        return bool(day_slots[slot_index])
+        allowed = bool(day_slots[slot_index])
+
+        print(
+            f"[SCHEDULE] weekday={dt.weekday()}, "
+            f"time={dt.strftime('%H:%M')}, "
+            f"slot={slot_index}, allowed={allowed}"
+        )
 
     def wipe_local_data(self) -> int:
         """Delete queued local events when parent triggers 'Xóa toàn bộ dữ liệu' (F3)."""

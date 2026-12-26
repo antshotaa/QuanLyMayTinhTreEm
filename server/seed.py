@@ -3,28 +3,64 @@
 from datetime import datetime, timedelta, timezone
 import json
 
-from server.auth import LoginRequest, register
+from server.auth import LoginRequest, register, hash_password
 from server.database import get_connection, init_db
 from server.events import Event, process_event
 from server.policy import PolicyPayload, save_policy
 
 DEMO_PARENT_USER = "parent_demo"
-DEMO_PARENT_PASS = "ParentDemo"
+DEMO_PARENT_PASS = "ParentDemo1"
 DEMO_CHILD_VIEW_USER = "child_demo"
-DEMO_CHILD_VIEW_PASS = "ChildDemo"
+DEMO_CHILD_VIEW_PASS = "ChildDemo1"
 DEMO_CHILD_ID = "be_an_01"
 DEMO_DEVICE_ID = "demo-device-win11-001"
 DEMO_FINGERPRINT = "demo-fingerprint-0123456789abcdef"
 
+def set_demo_user(username, password, role, linked_child_id=None):
+    if len(password) < 10:
+        raise ValueError(f"Mật khẩu của {username} phải có ít nhất 10 ký tự.")
+
+    password_hash = hash_password(password)
+
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE users
+            SET password = ?,
+                role = ?,
+                linked_child_id = ?,
+                failed_attempts = 0,
+                locked_until = NULL
+            WHERE username = ?
+            """,
+            (password_hash, role, linked_child_id, username),
+        )
+
+        if cursor.rowcount == 0:
+            conn.execute(
+                """
+                INSERT INTO users (
+                    username, password, role, linked_child_id
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                (username, password_hash, role, linked_child_id),
+            )
 
 def seed_demo_data() -> dict:
     init_db()
 
-    register(LoginRequest(username=DEMO_PARENT_USER, password=DEMO_PARENT_PASS), role="parent")
-    register(
-        LoginRequest(username=DEMO_CHILD_VIEW_USER, password=DEMO_CHILD_VIEW_PASS),
-        role="child-view",
-        linked_child_id=DEMO_CHILD_ID,
+    set_demo_user(
+        DEMO_PARENT_USER,
+        DEMO_PARENT_PASS,
+        "parent",
+    )
+
+    set_demo_user(
+        DEMO_CHILD_VIEW_USER,
+        DEMO_CHILD_VIEW_PASS,
+        "child-view",
+        DEMO_CHILD_ID,
     )
     with get_connection() as conn:
         conn.execute(

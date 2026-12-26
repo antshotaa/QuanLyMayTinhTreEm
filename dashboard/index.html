@@ -235,8 +235,8 @@
       <div id="authMessage" class="status-msg"></div>
       <div class="demo-hint">
         <strong>Tài khoản demo (sau khi chạy seed):</strong><br />
-        • Phụ huynh: <code>parent_demo</code> / <code>OpenGuardDemo2026!</code><br />
-        • Trẻ xem minh bạch: <code>child_demo</code> / <code>ChildViewDemo2026!</code>
+        • Phụ huynh: <code>parent_demo</code> / <code>ParentDemo1</code><br />
+        • Trẻ xem minh bạch: <code>child_demo</code> / <code>ChildDemo1</code>
       </div>
     </section>
 
@@ -724,42 +724,90 @@
       });
 
       renderList("unlockRequestsList", summary.unlock_requests || [], (li, req) => {
+        const rawReason = String(req.reason || "");
+
+        const requestType = req.request_type || (
+            rawReason.startsWith("false_block:")
+                ? "false_block"
+                : "extra_time"
+        );
+
+        const isFalseBlock = requestType === "false_block";
+
+        const reason = rawReason
+            .replace(/^false_block:\s*/, "")
+            .trim() || "Không có nội dung";
+
         const badge = document.createElement("span");
         badge.className = `badge ${
-          req.status === "Approved" ? "badge-ok" : req.status === "Rejected" ? "badge-no" : "badge-wait"
+            req.status === "Approved"
+                ? "badge-ok"
+                : req.status === "Rejected"
+                    ? "badge-no"
+                    : "badge-wait"
         }`;
+
         badge.textContent = req.status;
         li.appendChild(badge);
-        const requestLabel = req.request_type === "false_block" ? "Báo chặn nhầm: " : "Xin thêm giờ: ";
-        li.appendChild(document.createTextNode(` ${requestLabel}${req.reason} `));
 
-        if (req.status === "Pending" && currentSession && currentSession.role !== "child-view") {
-          const approve = document.createElement("button");
-          approve.textContent = req.request_type === "false_block" ? "Chấp nhận báo cáo" : "Duyệt +15p";
-          approve.className = "secondary small";
-          approve.style.marginLeft = "6px";
-          approve.onclick = async () => {
-            await apiFetch(`/unlock-requests/${req.id}/decision`, {
-              method: "POST",
-              body: JSON.stringify({ decision: "Approved", minutes: 15 }),
-            });
-            await loadDeviceDetails(deviceId);
-          };
+        li.appendChild(document.createTextNode(
+            isFalseBlock
+                ? ` Báo chặn nhầm: ${reason} `
+                : ` Xin thêm giờ: ${reason} `
+        ));
 
-          const reject = document.createElement("button");
-          reject.textContent = "Từ chối";
-          reject.className = "danger small";
-          reject.style.marginLeft = "4px";
-          reject.onclick = async () => {
-            await apiFetch(`/unlock-requests/${req.id}/decision`, {
-              method: "POST",
-              body: JSON.stringify({ decision: "Rejected", minutes: 15 }),
-            });
-            await loadDeviceDetails(deviceId);
-          };
-          li.append(approve, reject);
+        if (
+            req.status !== "Pending" ||
+            !currentSession ||
+            currentSession.role === "child-view"
+        ) {
+            return;
         }
-      });
+
+        const approve = document.createElement("button");
+        approve.textContent = isFalseBlock ? "Xác nhận" : "Duyệt +15 phút";
+        approve.className = "secondary small";
+        approve.style.marginLeft = "4px";
+
+        approve.onclick = async () => {
+            try {
+                await apiFetch(`/unlock-requests/${req.id}/decision`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                        decision: "Approved",
+                        minutes: 15
+                    }),
+                });
+
+                await loadDeviceDetails(deviceId);
+            } catch (e) {
+                setMsg("globalMessage", e.message, true);
+            }
+        };
+
+        const reject = document.createElement("button");
+        reject.textContent = "Từ chối";
+        reject.className = "danger small";
+        reject.style.marginLeft = "4px";
+
+        reject.onclick = async () => {
+            try {
+                await apiFetch(`/unlock-requests/${req.id}/decision`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                        decision: "Rejected",
+                        minutes: 15
+                    }),
+                });
+
+                await loadDeviceDetails(deviceId);
+            } catch (e) {
+                setMsg("globalMessage", e.message, true);
+            }
+        };
+
+        li.append(approve, reject);
+    });
 
       const tbody = $("auditTableBody");
       tbody.replaceChildren();

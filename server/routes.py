@@ -1185,21 +1185,87 @@ async def get_reports_summary(
             """,
             (device_id,),
         ).fetchall()
+        heartbeat = conn.execute(
+            """
+            SELECT quota_used_sec, updated_at
+            FROM device_heartbeats
+            WHERE device_id = ?
+            """,
+            (device_id,),
+        ).fetchone()
 
+
+    def safe_db_value(value):
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+
+        if isinstance(value, dict):
+            return {
+                safe_db_value(k): safe_db_value(v)
+                for k, v in value.items()
+            }
+
+        if isinstance(value, list):
+            return [safe_db_value(v) for v in value]
+
+        return value
+
+    top_apps = [safe_db_value(dict(r)) for r in top_apps]
+    today_apps = [safe_db_value(dict(r)) for r in today_apps]
+    weekly_rows = [safe_db_value(dict(r)) for r in weekly_rows]
+    top_domains = [safe_db_value(dict(r)) for r in top_domains]
+    blocked = [safe_db_value(dict(r)) for r in blocked]
+    requests = [safe_db_value(dict(r)) for r in requests]
     weekly_map = {r["stat_date"]: dict(r) for r in weekly_rows}
+
+    today_total_sec = 0
+    if heartbeat and heartbeat["updated_at"]:
+        try:
+            heartbeat_time = datetime.fromisoformat(
+                heartbeat["updated_at"]
+            )
+
+            if heartbeat_time.tzinfo is None:
+                heartbeat_time = heartbeat_time.replace(
+                    tzinfo=timezone.utc
+                )
+
+            heartbeat_date = heartbeat_time.astimezone(
+                timezone(timedelta(hours=7))
+            ).date().isoformat()
+
+            if heartbeat_date == today_str:
+                today_total_sec = max(
+                    0,
+                    int(heartbeat["quota_used_sec"] or 0),
+                )
+
+        except (ValueError, TypeError):
+            pass
     daily_series = []
     for offset in range(safe_days - 1, -1, -1):
         d = (vn_today - timedelta(days=offset)).isoformat()
-        entry = weekly_map.get(d, {"stat_date": d, "total_sec": 0, "blocked_count": 0})
-        daily_series.append(
+
+        entry = weekly_map.get(
+            d,
             {
-                "date": d,
-                "total_sec": int(entry["total_sec"] or 0),
-                "blocked_count": int(entry["blocked_count"] or 0),
-            }
+                "stat_date": d,
+                "total_sec": 0,
+                "blocked_count": 0,
+            },
         )
 
-    today_total_sec = sum(int(r["total_sec"] or 0) for r in today_apps)
+        daily_total_sec = (
+            today_total_sec
+            if d == today_str
+            else int(entry["total_sec"] or 0)
+        )
+
+        daily_series.append({
+            "date": d,
+            "total_sec": daily_total_sec,
+            "blocked_count": int(entry["blocked_count"] or 0),
+        })
     return {
         "device_id": device_id,
         "today_date": today_str,
