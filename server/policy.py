@@ -8,8 +8,12 @@ from server.database import get_connection
 
 
 def _get_policy_secret() -> bytes:
-    # Use environment secret in production; dev fallback keeps local tests self-contained.
-    secret = os.getenv("OGK_POLICY_SECRET", "ogk-dev-policy-secret-change-in-prod")
+    """Load HMAC secret from environment; refuse default secret in production."""
+    secret = os.getenv("OGK_POLICY_SECRET")
+    if not secret:
+        if os.getenv("OGK_ENV", "dev").lower() == "production":
+            raise RuntimeError("OGK_POLICY_SECRET must be set in production mode")
+        secret = "ogk-dev-policy-secret-change-in-prod"
     return secret.encode("utf-8")
 
 
