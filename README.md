@@ -315,6 +315,51 @@ API Documentation:
 ```text
 http://127.0.0.1:8000/docs
 ```
+8.1. Cài đặt và chạy OGK-Agent trên Windows
+
+Chạy trên PowerShell với quyền Administrator (từ thư mục gốc dự án sau khi đã kích hoạt .venv và cài agent/requirements.txt):
+
+Bước 1. Cấu hình biến môi trường
+
+$env:OGK_ENV = "dev"
+$env:OGK_POLICY_SECRET = "<cùng khóa với Server>"
+
+
+Bước 2. Ghép đôi thiết bị với Server
+
+Mở Dashboard phụ huynh → tạo hồ sơ trẻ → bấm tạo mã ghép đôi 8 ký tự (hạn 10 phút).
+
+Chạy Agent ở chế độ giao diện người dùng (hiển thị khay hệ thống):
+
+python -m agent.main
+
+
+Bước 3. Cài đặt chạy như Windows Service (LocalSystem)
+
+python -m agent.core.windows_service install
+python -m agent.core.windows_service start
+
+
+Để kiểm tra, dừng hoặc gỡ dịch vụ:
+
+python -m agent.core.windows_service stop
+python -m agent.core.windows_service remove
+
+
+Bước 4. Trỏ DNS Windows về Proxy cục bộ 127.0.0.1
+
+Để DNS Proxy của Agent lọc tên miền và cưỡng chế SafeSearch (bao gồm google.com.vn và chặn lọt truy vấn IPv6 AAAA), mở PowerShell (Administrator) và đặt DNS cho card mạng đang dùng (thay "Wi-Fi" bằng tên card mạng thực tế từ lệnh Get-NetAdapter):
+
+Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses ("127.0.0.1")
+ipconfig /flushdns
+
+
+Khi ngừng thử nghiệm, khôi phục về DNS tự động (DHCP):
+
+Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ResetServerAddresses
+ipconfig /flushdns
+
+
 
 ## 9. Tài khoản demo
 
