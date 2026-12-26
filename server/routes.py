@@ -1118,7 +1118,7 @@ async def get_reports_summary(
         weekly_rows = conn.execute(
             """
             SELECT stat_date,
-                   SUM(CASE WHEN event_type = 'app_stop' THEN duration_sec ELSE 0 END) AS total_sec,
+                   SUM(CASE WHEN event_type IN ('app_stop', 'domain_query') THEN duration_sec ELSE 0 END) AS total_sec,
                    SUM(CASE WHEN event_type IN ('blocked_app', 'blocked_domain') THEN count ELSE 0 END) AS blocked_count
             FROM daily_stats
             WHERE device_id = ? AND stat_date >= ?

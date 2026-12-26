@@ -946,7 +946,33 @@
         await loadDashboardData();
       } catch (e) { setMsg("globalMessage", e.message, true); }
     };
+    async function refreshLiveReportSummary() {
+      if (
+        !currentSession ||
+        currentSession.role === "child-view" ||
+        document.hidden ||
+        reportRefreshBusy
+      ) {
+        return;
+      }
 
+      const deviceId = $("deviceSelect").value;
+      if (!deviceId) return;
+
+      reportRefreshBusy = true;
+      try {
+        const summary = await apiFetch(
+          `/reports/summary?device_id=${encodeURIComponent(deviceId)}&days=7`
+        );
+
+        $("kpiTodayMin").textContent =
+          `${Math.round((summary.today_total_sec || 0) / 60)} phút`;
+
+        renderWeeklyChart(summary.daily_series || []);
+      } finally {
+        reportRefreshBusy = false;
+      }
+    }
     checkSessionAndRender();
   </script>
 </body>
