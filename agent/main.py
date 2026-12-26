@@ -144,9 +144,17 @@ def main(argv: list[str] | None = None) -> int:
                 agent.stop()
                 return
 
-            print(
-                f"Cảnh báo: DNS Proxy không khởi động được ({exc}). "
-                "Agent sẽ chạy không có chức năng lọc website qua DNS."
+            warning = (
+                f"DNS Proxy không khởi động được ({exc}). "
+                "Lọc website qua DNS hiện không hoạt động; chỉ còn chặn ứng dụng và giới hạn thời gian."
+            )
+            print(f"CẢNH BÁO: {warning}")
+            agent._push_notification(
+                kind="dns_filter_warning",
+                title="Lọc website chưa hoạt động",
+                subject="Windows DNS",
+                reason=warning,
+                rule_owner="OpenGuard Kids",
             )
 
             agent.dns_proxy.stop()

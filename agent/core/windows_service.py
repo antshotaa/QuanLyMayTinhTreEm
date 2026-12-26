@@ -68,7 +68,7 @@ def main():
     ipc.start()
     print(f"OpenGuard Kids IPC listening on http://{ipc.host}:{ipc.port} (token={ipc.token})")
     try:
-        agent.start(enable_dns_proxy=False)
+        agent.start(enable_dns_proxy=True)
     except KeyboardInterrupt:
         agent.stop()
         ipc.stop()

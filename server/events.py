@@ -11,6 +11,8 @@ allowed_event = Literal[
     "app_start",
     "app_stop",
     "domain_query",
+    "domain_usage",
+    "false_block_report",
     "blocked_app",
     "blocked_domain",
     "quota_warning",
@@ -154,13 +156,19 @@ def process_app_stop(event: Event):
 
 def process_domain_query(event: Event):
     save_event_log(event)
+    increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
+
+
+def process_domain_usage(event: Event):
+    """Store an explicitly estimated DNS activity duration, separate from query counts."""
+    save_event_log(event)
     increment_daily_stat(
         event,
         event.type,
-        count_inc=1,
+        count_inc=0,
         duration_inc=max(0, event.duration_sec),
     )
-    
+
 def process_blocked_app(event: Event):
     save_event_log(event)
     increment_daily_stat(event, event.type, count_inc=1, duration_inc=0)
@@ -255,6 +263,10 @@ def process_event(event: Event) -> bool:
             process_app_stop(event)
         elif event.type == "domain_query":
             process_domain_query(event)
+        elif event.type == "domain_usage":
+            process_domain_usage(event)
+        elif event.type == "false_block_report":
+            process_false_block(event)
         elif event.type == "blocked_app":
             process_blocked_app(event)
         elif event.type == "blocked_domain":

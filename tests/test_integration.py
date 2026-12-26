@@ -183,3 +183,99 @@ def test_integration_5_refresh_token_rotation():
             json={"refresh_token": enrolled["refresh_token"]},
         )
         assert reuse_resp.status_code == 401
+
+
+def test_approving_false_block_report_does_not_create_add_time_command():
+    with TestClient(app) as client:
+        parent_token = _register_and_login(client, "falseblock_parent")
+        enrolled = _enroll_device(client, parent_token, "falseblock_child")
+        parent_headers = {"Authorization": f"Bearer {parent_token}"}
+        agent_headers = {"Authorization": f"Bearer {enrolled['access_token']}"}
+        event = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "device_id": enrolled["device_id"],
+            "child_id": "falseblock_child",
+            "type": "false_block_report",
+            "subject": "school.example",
+            "duration_sec": 0,
+            "policy_id": "v1",
+            "event_id": "false-block-report-unique",
+        }
+        response = client.post("/events/", json=[event], headers=agent_headers)
+        assert response.status_code == 202
+
+        from server.database import get_connection
+        with get_connection() as conn:
+            request_row = conn.execute("SELECT id, request_type FROM unlock_requests").fetchone()
+        assert request_row["request_type"] == "false_block"
+
+        decision = client.post(
+            f"/unlock-requests/{request_row['id']}/decision",
+            json={"decision": "Approved", "minutes": 15},
+            headers=parent_headers,
+        )
+        assert decision.status_code == 200
+        assert decision.json()["request_type"] == "false_block"
+        with get_connection() as conn:
+            commands = conn.execute(
+                "SELECT command FROM device_commands WHERE device_id = ?",
+                (enrolled["device_id"],),
+            ).fetchall()
+        assert not any(row["command"] == "add_time" for row in commands)
+
+
+def test_report_summary_does_not_add_domain_estimates_to_screen_time():
+    with TestClient(app) as client:
+        parent_token = _register_and_login(client, "summary_consistency_parent")
+        enrolled = _enroll_device(client, parent_token, "summary_consistency_child")
+        parent_headers = {"Authorization": f"Bearer {parent_token}"}
+        agent_headers = {"Authorization": f"Bearer {enrolled['access_token']}"}
+        now = datetime.now(timezone.utc).isoformat()
+        common = {
+            "ts": now,
+            "device_id": enrolled["device_id"],
+            "child_id": "summary_consistency_child",
+            "policy_id": "v1",
+        }
+        events = [
+            {**common, "type": "app_start", "subject": "notepad.exe", "duration_sec": 0, "event_id": "summary-app-start"},
+            {**common, "type": "app_stop", "subject": "notepad.exe", "duration_sec": 120, "event_id": "summary-app-stop"},
+            {**common, "type": "domain_query", "subject": "example.com", "duration_sec": 0, "event_id": "summary-domain-query"},
+            {**common, "type": "domain_usage", "subject": "example.com", "duration_sec": 300, "event_id": "summary-domain-usage"},
+        ]
+        posted = client.post("/events/", json=events, headers=agent_headers)
+        assert posted.status_code == 202
+
+        summary = client.get(
+            f"/reports/summary?device_id={enrolled['device_id']}&days=7",
+            headers=parent_headers,
+        )
+        assert summary.status_code == 200
+        body = summary.json()
+        assert body["today_total_sec"] == 120
+        assert body["daily_series"][-1]["total_sec"] == 120
+        app_row = next(row for row in body["today_apps"] if row["subject"] == "notepad.exe")
+        assert app_row["launches"] == 1
+        domain_row = next(row for row in body["top_domains"] if row["subject"] == "example.com")
+        assert domain_row["queries"] == 1
+        assert domain_row["duration_sec"] == 300
+
+
+def test_policy_enforcer_applies_blocked_domain_to_dns_proxy():
+    dns = LocalDNSProxy()
+    enforcer = PolicyEnforcer(dns, ProcessMonitor(), UsageTracker(persist=False))
+    policy = {
+        "device_id": "device-dns-test",
+        "policy_version": 1,
+        "daily_limit_minutes": 120,
+        "weekend_limit_minutes": 120,
+        "blocked_apps": [],
+        "blocked_domains": ["social.example"],
+        "schedule": [],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "signature": "",
+    }
+    enforcer.apply_policy(policy, verify=False)
+    assert dns.is_blocked("social.example") is True
+    assert dns.is_blocked("sub.social.example") is True
+    assert dns.is_blocked("111.gov.vn") is False

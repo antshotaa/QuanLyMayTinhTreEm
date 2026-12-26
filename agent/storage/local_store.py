@@ -64,3 +64,17 @@ def init_db():
             )
             """
         )
+        # Quota state must be isolated by enrolled device. The legacy usage_state
+        # row has no device_id, so it is intentionally not copied into this table:
+        # attributing it to a newly paired device could transfer another child's quota.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS usage_state_by_device (
+                device_id TEXT PRIMARY KEY,
+                current_date TEXT NOT NULL,
+                used_sec REAL NOT NULL DEFAULT 0.0,
+                extra_sec REAL NOT NULL DEFAULT 0.0,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )

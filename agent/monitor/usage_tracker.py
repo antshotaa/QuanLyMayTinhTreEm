@@ -21,6 +21,7 @@ class UsageTracker:
         on_event: Callable[[str, str, int], None] | None = None,
         on_lock_action: Callable[[str], None] | None = None,
         persist: bool = True,
+        device_id: str | None = None,
     ):
         self.daily_limit_minutes = daily_limit_minutes
         self.weekend_limit_minutes = weekend_limit_minutes
@@ -29,6 +30,7 @@ class UsageTracker:
         self.on_event = on_event
         self.on_lock_action = on_lock_action
         self.persist = persist
+        self.device_id = (device_id or "__unpaired__").strip() or "__unpaired__"
 
         self._used_sec: float = 0.0
         self._extra_sec: float = 0.0
@@ -54,7 +56,9 @@ class UsageTracker:
     def _load_state(self):
         with get_connection() as conn:
             row = conn.execute(
-                "SELECT current_date, used_sec, extra_sec FROM usage_state WHERE id = 1"
+                """SELECT current_date, used_sec, extra_sec
+                   FROM usage_state_by_device WHERE device_id = ?""",
+                (self.device_id,),
             ).fetchone()
         if row is None:
             return
@@ -78,15 +82,17 @@ class UsageTracker:
         with get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO usage_state (id, current_date, used_sec, extra_sec, updated_at)
-                VALUES (1, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
+                INSERT INTO usage_state_by_device (
+                    device_id, current_date, used_sec, extra_sec, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
                     current_date = excluded.current_date,
                     used_sec = excluded.used_sec,
                     extra_sec = excluded.extra_sec,
                     updated_at = excluded.updated_at
                 """,
-                (self._current_date, float(self._used_sec), float(self._extra_sec), now_iso),
+                (self.device_id, self._current_date, float(self._used_sec), float(self._extra_sec), now_iso),
             )
 
     def update_limits(self, daily_limit_minutes: int, weekend_limit_minutes: int | None = None):

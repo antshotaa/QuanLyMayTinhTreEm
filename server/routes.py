@@ -1116,7 +1116,9 @@ async def get_reports_summary(
     with get_connection() as conn:
         top_apps = conn.execute(
             """
-            SELECT subject, SUM(duration_sec) AS total_sec, SUM(count) AS launches
+            SELECT subject,
+                   SUM(CASE WHEN event_type = 'app_stop' THEN duration_sec ELSE 0 END) AS total_sec,
+                   SUM(CASE WHEN event_type = 'app_start' THEN count ELSE 0 END) AS launches
             FROM daily_stats
             WHERE device_id = ? AND stat_date >= ? AND event_type IN ('app_start', 'app_stop')
             GROUP BY subject
@@ -1127,9 +1129,11 @@ async def get_reports_summary(
         ).fetchall()
         today_apps = conn.execute(
             """
-            SELECT subject, SUM(duration_sec) AS total_sec, SUM(count) AS launches
+            SELECT subject,
+                   SUM(CASE WHEN event_type = 'app_stop' THEN duration_sec ELSE 0 END) AS total_sec,
+                   SUM(CASE WHEN event_type = 'app_start' THEN count ELSE 0 END) AS launches
             FROM daily_stats
-            WHERE device_id = ? AND stat_date = ? AND event_type = 'app_stop'
+            WHERE device_id = ? AND stat_date = ? AND event_type IN ('app_start', 'app_stop')
             GROUP BY subject
             ORDER BY total_sec DESC
             LIMIT 10
@@ -1139,7 +1143,7 @@ async def get_reports_summary(
         weekly_rows = conn.execute(
             """
             SELECT stat_date,
-                   SUM(CASE WHEN event_type IN ('app_stop', 'domain_query') THEN duration_sec ELSE 0 END) AS total_sec,
+                   SUM(CASE WHEN event_type = 'app_stop' THEN duration_sec ELSE 0 END) AS total_sec,
                    SUM(CASE WHEN event_type IN ('blocked_app', 'blocked_domain') THEN count ELSE 0 END) AS blocked_count
             FROM daily_stats
             WHERE device_id = ? AND stat_date >= ?
@@ -1150,9 +1154,11 @@ async def get_reports_summary(
         ).fetchall()
         top_domains = conn.execute(
             """
-            SELECT subject, SUM(count) AS queries, SUM(duration_sec) AS duration_sec
+            SELECT subject,
+                   SUM(CASE WHEN event_type = 'domain_query' THEN count ELSE 0 END) AS queries,
+                   SUM(CASE WHEN event_type = 'domain_usage' THEN duration_sec ELSE 0 END) AS duration_sec
             FROM daily_stats
-            WHERE device_id = ? AND stat_date >= ? AND event_type = 'domain_query'
+            WHERE device_id = ? AND stat_date >= ? AND event_type IN ('domain_query', 'domain_usage')
             GROUP BY subject
             ORDER BY queries DESC, duration_sec DESC
             LIMIT 10
@@ -1295,7 +1301,12 @@ async def decide_unlock_request(
             (body.decision, request_id),
         )
 
-    if body.decision == "Approved":
+    request_type = row["request_type"] if "request_type" in row.keys() else "extra_time"
+    # Legacy rows created by older Agents encoded false-block reports in the reason.
+    if str(row["reason"]).startswith("false_block:"):
+        request_type = "false_block"
+
+    if body.decision == "Approved" and request_type == "extra_time":
         now_iso = datetime.now(timezone.utc).isoformat()
         payload = {"minutes": body.minutes, "reason": f"Approved request #{request_id}"}
         with get_connection() as conn:
@@ -1321,7 +1332,7 @@ async def decide_unlock_request(
         ip_address=client_ip,
         new_value=json.dumps({"request_id": request_id, "decision": body.decision}),
     )
-    return {"id": request_id, "status": body.decision}
+    return {"id": request_id, "status": body.decision, "request_type": request_type}
 
 
 @router.delete("/children/{child_id}/data")

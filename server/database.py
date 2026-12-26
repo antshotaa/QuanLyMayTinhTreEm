@@ -109,6 +109,7 @@ def init_db():
                 device_id TEXT NOT NULL,
                 child_id TEXT NOT NULL,
                 reason TEXT NOT NULL,
+                request_type TEXT NOT NULL DEFAULT 'extra_time',
                 policy_id TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'Pending',
                 requested_at TEXT NOT NULL

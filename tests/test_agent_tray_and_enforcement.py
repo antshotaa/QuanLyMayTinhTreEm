@@ -11,6 +11,7 @@ from agent.ipc import LocalIPCClient, LocalIPCServer
 from agent.monitor.process_monitor import ProcessMonitor
 from agent.monitor.usage_tracker import UsageTracker
 from agent.network.dns_proxy import LocalDNSProxy
+from agent.network.domain_usage import DomainUsageTracker
 from agent.storage import local_store
 from agent.ui.tray_app import TRANSPARENCY_TEXT, format_block_explanation, format_remaining_time
 
@@ -117,3 +118,42 @@ def test_tray_ui_text_and_formatting_meet_nt1_nt4_nt6():
     explanation = format_block_explanation("game.exe", "Nằm trong danh sách chặn", "Phụ huynh")
     assert "game.exe" in explanation
     assert "Phụ huynh" in explanation
+
+
+def test_usage_state_is_isolated_per_enrolled_device(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_store, "settings", replace(config.settings, data_dir=tmp_path))
+    first = UsageTracker(device_id="device-A")
+    first._used_sec = 1320.0
+    first._save_state()
+
+    second = UsageTracker(device_id="device-B")
+    assert second.used_seconds == 0
+
+    reloaded_first = UsageTracker(device_id="device-A")
+    assert reloaded_first.used_seconds == 1320
+
+
+def test_domain_usage_tracker_emits_estimated_nonzero_session_duration():
+    emitted = []
+    tracker = DomainUsageTracker(
+        on_session=lambda domain, seconds: emitted.append((domain, seconds)),
+        idle_timeout_sec=10,
+        minimum_estimated_sec=30,
+    )
+    tracker.record("example.com", now=100.0)
+    tracker.record("example.com", now=105.0)
+    tracker.flush_expired(now=116.0)
+    assert emitted == [("example.com", 35)]
+
+
+def test_unscoped_legacy_quota_is_not_assigned_to_new_device(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_store, "settings", replace(config.settings, data_dir=tmp_path))
+    local_store.init_db()
+    with local_store.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO usage_state (id, current_date, used_sec, extra_sec, updated_at) "
+            "VALUES (1, ?, 1320, 0, ?)",
+            (UsageTracker._today_local_iso(), "2026-12-26T00:00:00+07:00"),
+        )
+    tracker = UsageTracker(device_id="newly-paired-device")
+    assert tracker.used_seconds == 0

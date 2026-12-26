@@ -15,6 +15,7 @@ from agent.monitor.windows_platform import (
     lock_workstation,
 )
 from agent.network.dns_proxy import LocalDNSProxy
+from agent.network.domain_usage import DomainUsageTracker
 from agent.network.windows_dns import WindowsDNSManager, WindowsDNSConfigurationError
 from agent.storage.local_store import init_db
 
@@ -32,6 +33,8 @@ class OpenGuardAgent:
         self.child_id = child_id
         self.enforce_os_lock = enforce_os_lock
         self.api = AgentAPIClient()
+        credentials = self.api.get_credentials()
+        device_id = credentials.get("device_id", "") if credentials else ""
         self._notif_lock = threading.Lock()
         self._notifications: deque[dict] = deque(maxlen=50)
         self._recent_requests: deque[dict] = deque(maxlen=15)
@@ -52,7 +55,9 @@ class OpenGuardAgent:
         self.usage_tracker = UsageTracker(
             on_event=self._on_monitor_event,
             on_lock_action=self._on_lock_action,
+            device_id=device_id,
         )
+        self.domain_usage = DomainUsageTracker(on_session=self._on_domain_usage)
         self.enforcer = PolicyEnforcer(
             dns_proxy=self.dns_proxy,
             process_monitor=self.process_monitor,
@@ -145,7 +150,12 @@ class OpenGuardAgent:
         }
         self.api.enqueue_event(event)
 
+    def _on_domain_usage(self, subject: str, duration_sec: int):
+        self._emit_event("domain_usage", subject, duration_sec)
+
     def _on_dns_event(self, event_type: str, subject: str):
+        if event_type == "domain_query":
+            self.domain_usage.record(subject)
         if event_type == "blocked_domain":
             self._push_notification(
                 kind="blocked_domain",
@@ -268,6 +278,7 @@ class OpenGuardAgent:
         while not self._stop_event.is_set():
             session_locked = is_workstation_locked()
             self.process_monitor.poll_once()
+            self.domain_usage.flush_expired()
             self.usage_tracker.tick(
                 idle_sec=get_idle_seconds(),
                 session_locked=session_locked,
@@ -304,3 +315,5 @@ class OpenGuardAgent:
             # the administrator can run `python -m agent.network.windows_dns --restore`.
             print(f"LỖI: không khôi phục được DNS Windows khi Agent dừng: {exc}")
         self.dns_proxy.stop()
+        # Stop DNS input before closing pending estimated domain sessions.
+        self.domain_usage.flush_expired(force=True)

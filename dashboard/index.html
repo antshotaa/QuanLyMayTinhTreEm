@@ -382,6 +382,7 @@
         </div>
         <div class="card">
           <h2>Top 10 tên miền (7 ngày)</h2>
+          <p class="muted">Thời lượng là ước tính từ hoạt động DNS, không phải thời gian tab trình duyệt được mở ở phía trước.</p>
           <ul id="topDomainsList"></ul>
         </div>
         <div class="card">
@@ -714,8 +715,8 @@
           const remainingSeconds = seconds % 60;
 
           li.textContent =
-              `${item.subject}: ${item.queries} lượt truy cập` +
-              ` · ${minutes} phút ${remainingSeconds} giây`;
+              `${item.subject}: ${item.queries} lượt truy vấn DNS` +
+              ` · ước tính ${minutes} phút ${remainingSeconds} giây`;
       });
       renderList("blockedCountsList", Object.entries(b), (li, [k, v]) => {
         const label = k === "blocked_domain" ? "Trang web bị chặn" : "Ứng dụng bị chặn";

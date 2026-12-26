@@ -142,3 +142,25 @@ def test_other_supported_events_are_logged_and_counted(event_type):
     assert event["event_type"] == event_type
     assert stat["event_type"] == event_type
     assert stat["count"] == 1
+
+
+def test_domain_usage_is_stored_separately_from_dns_query_count():
+    process_event(make_event("domain_query", subject="example.com", duration=0))
+    process_event(make_event("domain_usage", subject="example.com", duration=45))
+    with get_connection() as conn:
+        query = conn.execute(
+            "SELECT count, duration_sec FROM daily_stats WHERE event_type = 'domain_query'"
+        ).fetchone()
+        usage = conn.execute(
+            "SELECT count, duration_sec FROM daily_stats WHERE event_type = 'domain_usage'"
+        ).fetchone()
+    assert query["count"] == 1 and query["duration_sec"] == 0
+    assert usage["count"] == 0 and usage["duration_sec"] == 45
+
+
+def test_false_block_report_is_not_an_extra_time_request():
+    process_event(make_event("false_block_report", subject="example.com"))
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM unlock_requests").fetchone()
+    assert row["request_type"] == "false_block"
+    assert row["reason"] == "example.com"
