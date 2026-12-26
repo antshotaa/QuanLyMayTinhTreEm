@@ -12,7 +12,6 @@ from pydantic import BaseModel, Field
 import ipaddress
 import re
 import uuid
-from agent.api.crypto import decrypt_text
 from urllib.parse import urlsplit
 
 from server.auth import (
@@ -164,6 +163,22 @@ def check_device_viewer(device_id: str, viewer: dict) -> str:
         return check_device_owner(device_id, viewer["user_id"])
 
     raise HTTPException(403, "Insufficient permissions")
+
+
+def _json_safe_audit_value(value):
+    """Normalize legacy SQLite BLOB values before returning audit rows as JSON.
+
+    Older databases may contain bytes in TEXT columns (for example old_value or
+    new_value). FastAPI's default bytes encoder assumes UTF-8 and raises
+    UnicodeDecodeError for legacy Windows-1252 data. Preserve valid UTF-8 and
+    decode legacy bytes with Windows-1252 as a compatibility fallback.
+    """
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value.decode("cp1252", errors="replace")
+    return value
 
 
 def record_audit_log(
@@ -917,27 +932,7 @@ async def agent_heartbeat(
             (device_id,),
         ).fetchone()
         child_id = device_row["child_id"] if device_row else ""
-        usage_date = (now + timedelta(hours=7)).date().isoformat()
-        used_now = max(0, int(request.quota_used_sec or 0))
 
-        usage_row = conn.execute(
-            "SELECT last_quota_used_sec FROM daily_device_usage WHERE device_id = ? AND stat_date = ?",
-            (device_id, usage_date),
-        ).fetchone()
-
-        delta = used_now if usage_row is None else max(0, used_now - int(usage_row["last_quota_used_sec"] or 0))
-
-        conn.execute(
-            """
-            INSERT INTO daily_device_usage (device_id, child_id, stat_date, total_sec, last_quota_used_sec, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(device_id, stat_date) DO UPDATE SET
-                total_sec = daily_device_usage.total_sec + excluded.total_sec,
-                last_quota_used_sec = excluded.last_quota_used_sec,
-                updated_at = excluded.updated_at
-            """,
-            (device_id, child_id, usage_date, delta, used_now, now_iso),
-        )
         policy_row = conn.execute(
             "SELECT policy_version FROM policy WHERE device_id = ?",
             (device_id,),
@@ -1098,7 +1093,13 @@ async def read_audit_logs(
                 """,
                 (viewer["user_id"], safe_limit),
             ).fetchall()
-    return [dict(r) for r in rows]
+    # SQLite can return bytes for legacy BLOB values even when the declared
+    # column affinity is TEXT. Normalize every field so one old audit record
+    # cannot make the entire dashboard fail during FastAPI JSON serialization.
+    return [
+        {key: _json_safe_audit_value(value) for key, value in dict(row).items()}
+        for row in rows
+    ]
 
 
 @router.get("/reports/summary")
@@ -1175,32 +1176,17 @@ async def get_reports_summary(
             (device_id, since_date),
         ).fetchall()
         requests = conn.execute(
-            "SELECT id, reason, status, requested_at, request_type FROM unlock_requests WHERE device_id = ? ORDER BY id DESC LIMIT 20",
+            """
+            SELECT id, reason, request_type, status, requested_at
+            FROM unlock_requests
+            WHERE device_id = ?
+            ORDER BY id DESC
+            LIMIT 20
+            """,
             (device_id,),
         ).fetchall()
-        today_usage_row = conn.execute(
-            "SELECT total_sec FROM daily_device_usage WHERE device_id = ? AND stat_date = ?",
-            (device_id, today_str),
-        ).fetchone()
 
-        weekly_usage_rows = conn.execute(
-            "SELECT stat_date, total_sec FROM daily_device_usage WHERE device_id = ? AND stat_date >= ? AND stat_date <= ?",
-            (device_id, since_date, today_str),
-        ).fetchall()
-
-    request_items = []
-    for row in requests:
-        item = dict(row)
-        item["reason"] = decrypt_text("unlock_requests.reason", item["reason"])
-
-        # Nhận diện cả các yêu cầu false_block được gửi từ phiên bản cũ.
-        if item["request_type"] != "false_block" and item["reason"].startswith("false_block:"):
-            item["request_type"] = "false_block"
-            item["reason"] = item["reason"][12:]
-
-        request_items.append(item)
     weekly_map = {r["stat_date"]: dict(r) for r in weekly_rows}
-    usage_map = {r["stat_date"]: int(r["total_sec"] or 0) for r in weekly_usage_rows}
     daily_series = []
     for offset in range(safe_days - 1, -1, -1):
         d = (vn_today - timedelta(days=offset)).isoformat()
@@ -1208,12 +1194,12 @@ async def get_reports_summary(
         daily_series.append(
             {
                 "date": d,
-                "total_sec": usage_map.get(d, int(entry["total_sec"] or 0)),
+                "total_sec": int(entry["total_sec"] or 0),
                 "blocked_count": int(entry["blocked_count"] or 0),
             }
         )
-    
-    today_total_sec = usage_map.get(today_str, int(today_usage_row["total_sec"] or 0) if today_usage_row else 0)
+
+    today_total_sec = sum(int(r["total_sec"] or 0) for r in today_apps)
     return {
         "device_id": device_id,
         "today_date": today_str,
@@ -1224,7 +1210,7 @@ async def get_reports_summary(
         "top_apps": [dict(r) for r in top_apps],
         "top_domains": [dict(r) for r in top_domains],
         "blocked_counts": {r["event_type"]: r["total"] for r in blocked},
-        "unlock_requests": request_items,
+        "unlock_requests": [dict(r) for r in requests],
     }
 
 
@@ -1264,7 +1250,7 @@ async def export_weekly_csv(
 
 
 class UnlockDecisionRequest(BaseModel):
-    decision: Literal["Approved", "Rejected", "Reviewed"]
+    decision: Literal["Approved", "Rejected"]
     minutes: int = Field(default=15, ge=1, le=240)
 
 
@@ -1281,17 +1267,7 @@ async def decide_unlock_request(
             (request_id,),
         ).fetchone()
     if row is None:
-        request_type = row["request_type"] or "extra_time"
-        reason = decrypt_text("unlock_requests.reason", row["reason"])
-
-        if request_type != "false_block" and reason.startswith("false_block:"):
-            request_type = "false_block"
-
-        if request_type == "false_block" and body.decision == "Approved":
-            raise HTTPException(400, "Không thể duyệt báo chặn nhầm thành yêu cầu cộng thêm giờ.")
-
-        if request_type == "extra_time" and body.decision == "Reviewed":
-            raise HTTPException(400, "Chỉ báo chặn nhầm mới được đánh dấu đã xem.")
+        raise HTTPException(status_code=404, detail="Unlock request not found")
 
     device_id = row["device_id"]
     check_device_owner(device_id, current_user)
@@ -1327,7 +1303,7 @@ async def decide_unlock_request(
     record_audit_log(
         actor_id=current_user,
         actor_role="parent",
-        action=f"child_request_{request_type}_{body.decision.lower()}",
+        action=f"unlock_request_{body.decision.lower()}",
         target_id=device_id,
         ip_address=client_ip,
         new_value=json.dumps({"request_id": request_id, "decision": body.decision}),

@@ -116,9 +116,14 @@ def init_db():
             )
             """
         )
-        request_cols = {row["name"] for row in conn.execute("PRAGMA table_info(unlock_requests)").fetchall()}
-        if "request_type" not in request_cols:
-            conn.execute("ALTER TABLE unlock_requests ADD COLUMN request_type TEXT NOT NULL DEFAULT 'extra_time'")
+        existing_request_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(unlock_requests)").fetchall()
+        }
+        if "request_type" not in existing_request_cols:
+            conn.execute(
+                "ALTER TABLE unlock_requests ADD COLUMN request_type TEXT NOT NULL DEFAULT 'extra_time'"
+            )
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS policy (
@@ -205,19 +210,6 @@ def init_db():
                 server_time TEXT NOT NULL,
                 clock_skew_sec INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS daily_device_usage (
-                device_id TEXT NOT NULL,
-                child_id TEXT NOT NULL,
-                stat_date TEXT NOT NULL,
-                total_sec INTEGER NOT NULL DEFAULT 0,
-                last_quota_used_sec INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (device_id, stat_date)
             )
             """
         )

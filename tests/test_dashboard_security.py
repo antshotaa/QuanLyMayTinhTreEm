@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import sqlite3
 from fastapi.testclient import TestClient
 
 from server.main import app
@@ -145,3 +146,37 @@ def test_five_failed_logins_lock_account():
             "/auth", json={"username": "lockout_user", "password": "StrongPassword2026!"}
         )
         assert locked_resp.status_code == 401
+
+
+def test_audit_endpoint_handles_legacy_non_utf8_blob_values():
+    from server.database import get_connection
+
+    with TestClient(app) as client:
+        _, headers, _, enrolled = _setup_family(client, "audit_blob")
+        with get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (
+                    actor_id, actor_role, action, target_id, ip_address,
+                    old_value, new_value, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    1,
+                    "parent",
+                    "legacy_test",
+                    enrolled["device_id"],
+                    "127.0.0.1",
+                    sqlite3.Binary(b"legacy: caf\xf6"),
+                    sqlite3.Binary(b"legacy: r\xe9sum\xe9"),
+                    "2026-12-26T10:00:00+00:00",
+                ),
+            )
+
+        response = client.get(
+            f"/audit?device_id={enrolled['device_id']}", headers=headers
+        )
+        assert response.status_code == 200
+        row = next(item for item in response.json() if item["action"] == "legacy_test")
+        assert "ö" in row["old_value"]
+        assert "é" in row["new_value"]

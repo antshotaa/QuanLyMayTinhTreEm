@@ -50,7 +50,6 @@ class OpenGuardAgent:
             settings.data_dir / "windows_dns_state.json"
         )
         self._windows_dns_active = False
-        self._dns_filter_error = ""
         self.process_monitor = ProcessMonitor(on_event=self._on_monitor_event)
         self.usage_tracker = UsageTracker(
             on_event=self._on_monitor_event,
@@ -109,8 +108,6 @@ class OpenGuardAgent:
             "policy_version": self.enforcer.current_version,
             "dashboard_url": f"{settings.server_url}/dashboard/",
             "recent_requests": reqs,
-            "dns_filter_active": self._windows_dns_active,
-            "dns_filter_error": self._dns_filter_error,
         }
 
     def submit_child_request(self, event_type: str, subject: str):
@@ -232,15 +229,13 @@ class OpenGuardAgent:
 
     def start(self, enable_dns_proxy: bool = True):
         self.enforcer.load_cached_policy()
+        # Fetch the enrolled device's current policy before redirecting Windows DNS.
+        # Otherwise a freshly paired device can start the proxy with an empty blocklist.
         self.sync_with_server()
         if enable_dns_proxy:
             self.dns_proxy.start()
             try:
                 self._windows_dns_active = self.windows_dns.apply()
-                if not self._windows_dns_active:
-                    raise WindowsDNSConfigurationError("Windows chưa áp dụng được DNS Proxy.")
-
-                self._dns_filter_error = ""
                 self._push_notification(
                     kind="dns_filter_active",
                     title="Đã bật lọc website toàn hệ thống",
@@ -256,7 +251,6 @@ class OpenGuardAgent:
                 )
                 print(f"Cảnh báo: {message}")
                 self._windows_dns_active = False
-                self._dns_filter_error = str(exc)
                 self._push_notification(
                     kind="dns_filter_warning",
                     title="Chưa bật được lọc website toàn hệ thống",
