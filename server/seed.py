@@ -9,9 +9,9 @@ from server.events import Event, process_event
 from server.policy import PolicyPayload, save_policy
 
 DEMO_PARENT_USER = "parent_demo"
-DEMO_PARENT_PASS = "OpenGuardDemo2026!"
+DEMO_PARENT_PASS = "ParentDemo"
 DEMO_CHILD_VIEW_USER = "child_demo"
-DEMO_CHILD_VIEW_PASS = "ChildViewDemo2026!"
+DEMO_CHILD_VIEW_PASS = "ChildDemo"
 DEMO_CHILD_ID = "be_an_01"
 DEMO_DEVICE_ID = "demo-device-win11-001"
 DEMO_FINGERPRINT = "demo-fingerprint-0123456789abcdef"

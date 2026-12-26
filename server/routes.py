@@ -39,6 +39,7 @@ from server.enroll import (
 )
 from server.events import Event, process_event
 from server.policy import PolicyPayload, PolicyResponse, get_policy, save_policy
+from agent.network.domain_classifier import DomainClassifier
 
 router = APIRouter()
 
@@ -68,6 +69,7 @@ class SimpleIPRateLimiter:
 
 
 auth_rate_limiter = SimpleIPRateLimiter(max_requests=30, window_seconds=60)
+browser_test_domain_classifier = DomainClassifier()
 
 
 class AgentConnectionManager:
@@ -215,6 +217,14 @@ class BrowserTestVisitRequest(BaseModel):
     duration_sec: int = Field(default=0, ge=0, le=21600)
 
 
+class BrowserTestBlockedRequest(BaseModel):
+    domain: str = Field(min_length=1, max_length=300)
+
+
+class BrowserTestCheckRequest(BaseModel):
+    domain: str = Field(min_length=1, max_length=300)
+
+
 def normalize_browser_test_domain(value: str) -> str:
     raw = value.strip()
     candidate = raw if "://" in raw else f"https://{raw}"
@@ -258,33 +268,51 @@ def normalize_browser_test_domain(value: str) -> str:
     return hostname
 
 
-@router.post(
-    "/browser-test/visit",
-    response_model=EventBatchResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def record_browser_test_visit(
-    body: BrowserTestVisitRequest,
-    request: Request,
-    viewer: dict = Depends(get_current_viewer),
-):
+def normalize_policy_domain(value: str) -> str | None:
+    """Normalize a policy entry such as facebook.com or *.facebook.com."""
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return None
+    if raw.startswith("*."):
+        raw = raw[2:]
+    candidate = raw if "://" in raw else f"https://{raw}"
+    try:
+        parsed = urlsplit(candidate)
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        return hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    except (ValueError, UnicodeError):
+        return None
 
-    if viewer.get("role") != "child-view":
-        raise HTTPException(
-            403,
-            "Chế độ thử trình duyệt chỉ dành cho tài khoản trẻ"
-        )
 
-    child_id = viewer.get("linked_child_id")
+def browser_test_domain_is_blocked(domain: str, blocked_domains: list[str]) -> bool:
+    """Use the same explicit-domain and default age-category rules as the Agent."""
+    host = domain.lower().rstrip(".")
+    if host == "edu.vn" or host.endswith(".edu.vn"):
+        return False
+    always_allowed = {
+        "localhost",
+        "111.gov.vn",
+        "tongdai111.vn",
+        "moet.gov.vn",
+    }
+    if any(host == allowed or host.endswith(f".{allowed}") for allowed in always_allowed):
+        return False
 
-    if not child_id:
-        raise HTTPException(403, "Tài khoản trẻ chưa được liên kết hồ sơ")
+    for entry in blocked_domains:
+        blocked = normalize_policy_domain(entry)
+        if blocked and (host == blocked or host.endswith(f".{blocked}")):
+            return True
 
-    client_ip = request.client.host if request.client else "unknown"
-    auth_rate_limiter.check(f"browser-test:{client_ip}")
+    # PolicyPayload currently has no custom blocked_categories field. The Agent
+    # applies DomainClassifier.default_age_6_11_blocked when it is absent, so
+    # Browser Test must use that exact same fallback or it will disagree with DNS.
+    category = browser_test_domain_classifier.classify(host)
+    return category in browser_test_domain_classifier.default_age_6_11_blocked
 
-    domain = normalize_browser_test_domain(body.domain)
 
+def get_browser_test_device_and_policy(child_id: str):
     with get_connection() as conn:
         device = conn.execute(
             """
@@ -298,24 +326,142 @@ async def record_browser_test_visit(
         ).fetchone()
 
     if device is None:
+        raise HTTPException(409, "Hồ sơ trẻ chưa có thiết bị ghép đôi.")
+
+    policy = get_policy(device["device_id"])
+    if policy is None:
+        raise HTTPException(404, "Thiết bị chưa có chính sách quản lý.")
+    return device["device_id"], policy
+
+
+def get_browser_test_child(viewer: dict) -> str:
+    if viewer.get("role") != "child-view":
+        raise HTTPException(403, "Chế độ thử trình duyệt chỉ dành cho tài khoản trẻ")
+    child_id = viewer.get("linked_child_id")
+    if not child_id:
+        raise HTTPException(403, "Tài khoản trẻ chưa được liên kết hồ sơ")
+    return child_id
+
+
+@router.get("/browser-test/policy")
+async def read_browser_test_policy(
+    request: Request,
+    viewer: dict = Depends(get_current_viewer),
+):
+    child_id = get_browser_test_child(viewer)
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"browser-test-policy:{client_ip}")
+    device_id, policy = get_browser_test_device_and_policy(child_id)
+    return {
+        "device_id": device_id,
+        "policy_version": policy.policy_version,
+        "blocked_domains": policy.blocked_domains,
+    }
+
+
+@router.post("/browser-test/check")
+async def check_browser_test_domain(
+    body: BrowserTestCheckRequest,
+    request: Request,
+    viewer: dict = Depends(get_current_viewer),
+):
+    """Check current policy before navigation; record denied attempts."""
+    child_id = get_browser_test_child(viewer)
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"browser-test-check:{client_ip}")
+
+    domain = normalize_browser_test_domain(body.domain)
+    device_id, policy = get_browser_test_device_and_policy(child_id)
+    blocked = browser_test_domain_is_blocked(domain, policy.blocked_domains)
+    if blocked:
+        event = Event(
+            ts=datetime.now(timezone.utc),
+            device_id=device_id,
+            child_id=child_id,
+            type="blocked_domain",
+            subject=domain,
+            duration_sec=0,
+            policy_id=f"v{policy.policy_version}",
+            event_id=f"browser-test-blocked-{uuid.uuid4().hex}",
+        )
+        process_event(event)
+
+    return {
+        "blocked": blocked,
+        "domain": domain,
+        "policy_version": policy.policy_version,
+    }
+
+
+@router.post(
+    "/browser-test/visit",
+    response_model=EventBatchResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def record_browser_test_visit(
+    body: BrowserTestVisitRequest,
+    request: Request,
+    viewer: dict = Depends(get_current_viewer),
+) -> EventBatchResponse:
+    child_id = get_browser_test_child(viewer)
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"browser-test:{client_ip}")
+
+    domain = normalize_browser_test_domain(body.domain)
+    device_id, policy = get_browser_test_device_and_policy(child_id)
+    if browser_test_domain_is_blocked(domain, policy.blocked_domains):
         raise HTTPException(
-            409,
-            "Hồ sơ trẻ chưa có thiết bị ghép đôi."
+            status_code=403,
+            detail="Website này đang bị phụ huynh chặn; không thể ghi nhận là lượt truy cập được phép.",
         )
 
     event = Event(
         ts=datetime.now(timezone.utc),
-        device_id=device["device_id"],
+        device_id=device_id,
         child_id=child_id,
         type="domain_query",
         subject=domain,
         duration_sec=body.duration_sec,
-        policy_id="browser-test",
+        policy_id=f"v{policy.policy_version}",
         event_id=f"browser-test-{uuid.uuid4().hex}",
     )
-
     accepted = process_event(event)
+    return EventBatchResponse(
+        accepted=1 if accepted else 0,
+        duplicates_skipped=0 if accepted else 1,
+    )
 
+
+@router.post(
+    "/browser-test/blocked",
+    response_model=EventBatchResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def record_browser_test_blocked(
+    body: BrowserTestBlockedRequest,
+    request: Request,
+    viewer: dict = Depends(get_current_viewer),
+) -> EventBatchResponse:
+    child_id = get_browser_test_child(viewer)
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(f"browser-test-blocked:{client_ip}")
+
+    domain = normalize_browser_test_domain(body.domain)
+    device_id, policy = get_browser_test_device_and_policy(child_id)
+    if not browser_test_domain_is_blocked(domain, policy.blocked_domains):
+        raise HTTPException(400, "Tên miền này không nằm trong danh sách bị chặn.")
+
+    event = Event(
+        ts=datetime.now(timezone.utc),
+        device_id=device_id,
+        child_id=child_id,
+        type="blocked_domain",
+        subject=domain,
+        duration_sec=0,
+        policy_id=f"v{policy.policy_version}",
+        event_id=f"browser-test-blocked-{uuid.uuid4().hex}",
+    )
+    accepted = process_event(event)
     return EventBatchResponse(
         accepted=1 if accepted else 0,
         duplicates_skipped=0 if accepted else 1,

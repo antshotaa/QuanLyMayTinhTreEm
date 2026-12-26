@@ -121,7 +121,7 @@
       <h2>Chào em! Hãy chọn một website để truy cập.</h2>
       <p class="muted" id="accountInfo">Đang kiểm tra tài khoản...</p>
       <div class="notice">
-        <strong>Minh bạch:</strong> Chế độ này chỉ ghi nhận những website em mở bằng các nút bên dưới hoặc ô nhập địa chỉ tại trang này. Hệ thống đo thời gian từ lúc mở website đến khi em quay lại tab này. Nó <strong>không</strong> tự theo dõi các tab khác, lịch sử Chrome hay ứng dụng trên điện thoại.
+        <strong>Minh bạch:</strong> Chế độ này kiểm tra danh sách website bị chặn trên Server trước khi mở website từ trang này, đồng thời ghi nhận thời gian sử dụng. Chế độ này <strong>không</strong> thể chặn việc em tự nhập địa chỉ vào thanh địa chỉ Chrome hoặc mở tab khác. Muốn chặn trên toàn máy, Agent phải chạy DNS Proxy và máy Windows phải được cấu hình DNS trỏ về Agent.
       </div>
     </section>
 
@@ -158,6 +158,8 @@
   <script>
     const PENDING_KEY = "ogk_browser_test_pending";
     let finishingVisit = false;
+    let openingWebsite = false;
+    let activeDeviceId = "";
 
     function getCookie(name) {
       const prefix = `${name}=`;
@@ -279,11 +281,12 @@
       }
     }
 
-    function openWebsite(value) {
+    async function openWebsite(value) {
       if (getPendingVisit()) {
         showStatus("Hãy kết thúc lượt truy cập hiện tại trước.", "error");
         return;
       }
+      if (openingWebsite) return;
 
       let url;
       try { url = normalizeUrl(value); }
@@ -291,23 +294,55 @@
         showStatus(error.message, "error");
         return;
       }
+      if (!activeDeviceId) {
+        showStatus("Không xác định được thiết bị của hồ sơ trẻ. Không thể kiểm tra chính sách.", "error");
+        return;
+      }
 
-      const visit = {
-        domain: url.hostname.toLowerCase(),
-        startedAt: Date.now()
-      };
-      setPendingVisit(visit);
-      showStatus(`Đã mở ${visit.domain}. Khi xem xong, quay lại tab OpenGuard Kids.`, "ok");
+      // Open a blank tab synchronously inside the user's click so popup blockers do not
+      // discard the navigation while the fresh policy is being loaded from the Server.
+      const popup = window.open("about:blank", "_blank");
+      if (!popup) {
+        showStatus("Trình duyệt đã chặn cửa sổ mới. Hãy cho phép popup đối với trang OpenGuard Kids.", "error");
+        return;
+      }
 
-      // This click is initiated directly by the child's tap, allowing the browser to open a new tab.
-      const link = document.createElement("a");
-      link.href = url.href;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      openingWebsite = true;
+      document.querySelectorAll("[data-url], #openCustomBtn").forEach((button) => button.disabled = true);
+      showStatus("Đang kiểm tra chính sách website mới nhất...", "");
+
+      try {
+        // Fail closed: if the Server cannot return the policy, do not open the site.
+        // Ask the Server to evaluate both the explicit blocked-domain list and
+        // the same default age categories used by the Agent's DNS policy.
+        const domain = url.hostname.toLowerCase();
+        const result = await apiFetch("/browser-test/check", {
+          method: "POST",
+          body: JSON.stringify({ domain })
+        });
+
+        if (result.blocked) {
+          popup.close();
+          showStatus(`Đã chặn ${domain} theo chính sách hiện tại. Server đã ghi nhận lần thử truy cập.`, "error");
+          return;
+        }
+
+        const visit = { domain, startedAt: Date.now() };
+        setPendingVisit(visit);
+        popup.location.replace(url.href);
+        // Prevent the opened website from navigating the OpenGuard Kids tab via window.opener.
+        try { popup.opener = null; } catch (_) {}
+        showStatus(`Đã mở ${domain}. Khi xem xong, quay lại tab OpenGuard Kids.`, "ok");
+      } catch (error) {
+        popup.close();
+        if (getPendingVisit()) setPendingVisit(null);
+        showStatus(`Không tải được chính sách mới nhất nên website không được mở: ${error.message}`, "error");
+      } finally {
+        openingWebsite = false;
+        if (!getPendingVisit()) {
+          document.querySelectorAll("[data-url], #openCustomBtn").forEach((button) => button.disabled = false);
+        }
+      }
     }
 
     async function initialize() {
@@ -332,8 +367,13 @@
           return;
         }
 
+        activeDeviceId = devices[0].device_id;
+        // Check that the child account can read the current policy before enabling website buttons.
+        const policy = await apiFetch("/browser-test/policy");
+        activeDeviceId = policy.device_id;
         document.getElementById("accountInfo").textContent =
-          `Đang thử nghiệm với hồ sơ ${session.linked_child_id} trên thiết bị ${devices[0].device_id}.`;
+          `Đang thử nghiệm với hồ sơ ${session.linked_child_id} trên thiết bị ${activeDeviceId}. ` +
+          `Đã tải chính sách phiên bản ${policy.policy_version}; có ${Array.isArray(policy.blocked_domains) ? policy.blocked_domains.length : 0} mục tên miền bị chặn.`;
         setPendingVisit(getPendingVisit());
       } catch (error) {
         document.getElementById("accountInfo").textContent =

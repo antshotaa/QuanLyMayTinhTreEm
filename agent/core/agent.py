@@ -15,6 +15,7 @@ from agent.monitor.windows_platform import (
     lock_workstation,
 )
 from agent.network.dns_proxy import LocalDNSProxy
+from agent.network.windows_dns import WindowsDNSManager, WindowsDNSConfigurationError
 from agent.storage.local_store import init_db
 
 
@@ -42,6 +43,10 @@ class OpenGuardAgent:
             listen_port=dns_port,
             on_event=self._on_dns_event,
         )
+        self.windows_dns = WindowsDNSManager(
+            settings.data_dir / "windows_dns_state.json"
+        )
+        self._windows_dns_active = False
         self.process_monitor = ProcessMonitor(on_event=self._on_monitor_event)
         self.usage_tracker = UsageTracker(
             on_event=self._on_monitor_event,
@@ -203,6 +208,11 @@ class OpenGuardAgent:
             if hb.get("policy_outdated"):
                 policy = self.api.fetch_policy()
                 self.enforcer.apply_policy(policy, verify=True)
+                if self._windows_dns_active:
+                    try:
+                        self.windows_dns.flush_cache()
+                    except WindowsDNSConfigurationError as exc:
+                        print(f"Cảnh báo: không thể xóa DNS cache sau khi cập nhật policy: {exc}")
             self.api.flush_event_queue()
         except (APIClientError, PolicyVerificationError):
             self.enforcer.check_offline_policy_expiry()
@@ -211,6 +221,38 @@ class OpenGuardAgent:
         self.enforcer.load_cached_policy()
         if enable_dns_proxy:
             self.dns_proxy.start()
+            try:
+                self._windows_dns_active = self.windows_dns.apply()
+                self._push_notification(
+                    kind="dns_filter_active",
+                    title="Đã bật lọc website toàn hệ thống",
+                    subject="Windows DNS",
+                    reason="DNS của Windows đang được chuyển qua OpenGuard Kids DNS Proxy.",
+                    rule_owner="OpenGuard Kids",
+                )
+            except WindowsDNSConfigurationError as exc:
+                message = (
+                    "DNS Proxy đang chạy nội bộ nhưng chưa được gắn vào DNS Windows. "
+                    "Hãy chạy Agent/Service bằng quyền Administrator. "
+                    f"Chi tiết: {exc}"
+                )
+                print(f"Cảnh báo: {message}")
+                self._windows_dns_active = False
+                self._push_notification(
+                    kind="dns_filter_warning",
+                    title="Chưa bật được lọc website toàn hệ thống",
+                    subject="Windows DNS",
+                    reason=message,
+                    rule_owner="OpenGuard Kids",
+                )
+        else:
+            # If DNS filtering was disabled for this run, remove a stale NRPT
+            # redirection left by a previous unclean shutdown (when elevated).
+            try:
+                self.windows_dns.restore()
+            except WindowsDNSConfigurationError as exc:
+                print(f"Cảnh báo: không thể khôi phục cấu hình DNS cũ: {exc}")
+
         self.command_listener.start()
 
         last_heartbeat = 0.0
@@ -245,4 +287,11 @@ class OpenGuardAgent:
     def stop(self):
         self._stop_event.set()
         self.command_listener.stop()
+        try:
+            self.windows_dns.restore()
+            self._windows_dns_active = False
+        except WindowsDNSConfigurationError as exc:
+            # The managed NRPT rule may still point to localhost. Warn loudly so
+            # the administrator can run `python -m agent.network.windows_dns --restore`.
+            print(f"LỖI: không khôi phục được DNS Windows khi Agent dừng: {exc}")
         self.dns_proxy.stop()
