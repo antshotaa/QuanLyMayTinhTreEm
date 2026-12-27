@@ -1473,10 +1473,17 @@ async def delete_child_data(
             "SELECT device_id FROM devices WHERE child_id = ?",
             (child_id,),
         ).fetchall()
-        conn.execute("DELETE FROM events WHERE child_id = ?", (child_id,))
-        conn.execute("DELETE FROM daily_stats WHERE child_id = ?", (child_id,))
-        conn.execute("DELETE FROM active_sessions WHERE child_id = ?", (child_id,))
-        conn.execute("DELETE FROM unlock_requests WHERE child_id = ?", (child_id,))
+        # Xóa theo cả hồ sơ trẻ lẫn thiết bị của trẻ, vì báo cáo đọc theo device_id.
+        match = (
+            "child_id = ? OR device_id IN "
+            "(SELECT device_id FROM devices WHERE child_id = ?)"
+        )
+        deleted = {
+            table: conn.execute(
+                f"DELETE FROM {table} WHERE {match}", (child_id, child_id)
+            ).rowcount
+            for table in ("events", "daily_stats", "active_sessions", "unlock_requests")
+        }
 
         now_iso = datetime.now(timezone.utc).isoformat()
         wipe_commands = []
@@ -1523,7 +1530,12 @@ async def delete_child_data(
         target_id=child_id,
         ip_address=client_ip,
     )
-    return {"child_id": child_id, "status": "deleted"}
+    return {
+        "child_id": child_id,
+        "status": "deleted",
+        "devices": len(device_rows),
+        "deleted": deleted,
+    }
 
 
 def purge_expired_records(retention_days: int = 90) -> dict:

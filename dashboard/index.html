@@ -658,6 +658,7 @@
       const devSel = $("deviceSelect");
       const childSel = $("pairChildSelect");
       const prevDev = devSel.value;
+      const prevChild = childSel.value;
       devSel.replaceChildren();
       childSel.replaceChildren();
 
@@ -670,6 +671,7 @@
       for (const dev of data.devices) {
         const opt = document.createElement("option");
         opt.value = dev.device_id;
+        opt.dataset.childId = dev.child_id;
         const stateText = dev.is_locked ? "Đang khóa" : "Hoạt động";
         opt.textContent = `${dev.child_id} — ${dev.device_id} (${stateText})`;
         devSel.appendChild(opt);
@@ -677,12 +679,21 @@
       if (prevDev && data.devices.some((d) => d.device_id === prevDev)) {
         devSel.value = prevDev;
       }
+      if (data.children.includes(prevChild)) {
+        childSel.value = prevChild;
+      }
       if (devSel.value) {
         await loadDeviceDetails(devSel.value);
       }
     }
 
+    // Hồ sơ của thiết bị đang xem (không phải ô ghép đôi "Chọn hồ sơ trẻ").
+    function viewedChildId() {
+      return $("deviceSelect").selectedOptions[0]?.dataset.childId || "";
+    }
+
     async function loadDeviceDetails(deviceId) {
+      $("deleteChildDataBtn").textContent = `Xóa toàn bộ dữ liệu của con tôi (${viewedChildId()})`;
       const [policy, summary, audits] = await Promise.all([
         apiFetch(`/policy/${encodeURIComponent(deviceId)}`),
         apiFetch(`/reports/summary?device_id=${encodeURIComponent(deviceId)}&days=7`),
@@ -1013,12 +1024,14 @@
     };
 
     $("deleteChildDataBtn").onclick = async () => {
-      const cid = $("pairChildSelect").value;
+      const cid = viewedChildId();
       if (!cid || !confirm(`Xóa toàn bộ dữ liệu hoạt động của ${cid}?\n\nBộ đếm thời gian hôm nay cũng về 0, con được dùng lại đủ hạn mức. Chính sách và nhật ký kiểm toán được giữ lại.`)) return;
       try {
-        await apiFetch(`/children/${encodeURIComponent(cid)}/data`, { method: "DELETE" });
-        setMsg("globalMessage", `Đã xóa toàn bộ dữ liệu của ${cid} (server + lệnh xóa đệm agent).`);
+        const res = await apiFetch(`/children/${encodeURIComponent(cid)}/data`, { method: "DELETE" });
         await loadDashboardData();
+        const d = res.deleted;
+        setMsg("globalMessage", `Đã xóa dữ liệu của ${cid}: ${d.events} sự kiện, ${d.daily_stats} dòng thống kê, ${d.unlock_requests} yêu cầu (${res.devices} thiết bị).`);
+        $("globalMessage").scrollIntoView({ block: "center" });
       } catch (e) { setMsg("globalMessage", e.message, true); }
     };
     async function refreshLiveReportSummary() {
