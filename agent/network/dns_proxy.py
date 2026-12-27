@@ -3,7 +3,8 @@ import struct
 import threading
 from typing import Callable
 from urllib.parse import urlsplit
-
+import ipaddress
+import secrets
 from agent.network.domain_classifier import DomainClassifier
 
 
@@ -194,6 +195,10 @@ class LocalDNSProxy:
         self.listen_port = listen_port
         self.upstream_dns = upstream_dns
         self.upstream_dns_fallback = ("8.8.8.8", 53) if upstream_dns != ("8.8.8.8", 53) else ("1.1.1.1", 53)
+        self._upstream_servers = [
+            self.upstream_dns,
+            self.upstream_dns_fallback,
+        ]
         self.on_event = on_event
         self.classifier = classifier or DomainClassifier()
         self.block_doh = block_doh
@@ -244,22 +249,36 @@ class LocalDNSProxy:
 
     def is_blocked(self, domain: str) -> bool:
         d = domain.lower().strip(".")
+
         if not d or self.is_permanently_allowed(d):
             return False
+
         if d in DOH_CANARY_DOMAINS:
+            print(f"[DNS] BLOCKED: DoH canary | {d}")
             return True
+
         if self.block_doh and self.classifier.is_doh_endpoint(d):
+            print(f"[DNS] BLOCKED: DoH endpoint | {d}")
             return True
+
         with self._lock:
-            if any(
-                d == blocked or d.endswith(f".{blocked}")
-                for blocked in self._blocked_domains
-            ):
+            blocked_domains = set(self._blocked_domains)
+            blocked_categories = set(self._blocked_categories)
+
+        for blocked in blocked_domains:
+            if d == blocked or d.endswith(f".{blocked}"):
+                print(f"[DNS] BLOCKED: explicit policy | {d}")
                 return True
-            if self._blocked_categories:
-                category = self.classifier.classify(d)
-                if category in self._blocked_categories:
-                    return True
+
+        if blocked_categories:
+            category = self.classifier.classify(d)
+
+            if category in blocked_categories:
+                print(
+                    f"[DNS] BLOCKED: category={category} | domain={d}"
+                )
+                return True
+
         return False
 
     def start(self):
@@ -352,7 +371,7 @@ class LocalDNSProxy:
                 raise ConnectionError("DNS TCP client disconnected")
             chunks.extend(chunk)
         return bytes(chunks)
-
+    
     def _serve_udp_loop(self, sock: socket.socket):
         while not self._stop_event.is_set():
             try:
@@ -361,12 +380,21 @@ class LocalDNSProxy:
                 continue
             except OSError:
                 break
+
             try:
                 reply = self.handle_query(data)
                 if reply:
                     sock.sendto(reply, addr)
-            except Exception:
-                continue
+
+            except Exception as exc:
+                print(f"[DNS] Query error: {exc}")
+
+                try:
+                    reply = build_servfail_response(data)
+                    if reply:
+                        sock.sendto(reply, addr)
+                except OSError:
+                    pass
 
     def _serve_tcp_loop(self, listener: socket.socket):
         while not self._stop_event.is_set():
@@ -376,42 +404,72 @@ class LocalDNSProxy:
                 continue
             except OSError:
                 break
-            try:
-                connection.settimeout(4.0)
-                # DNS over TCP supports multiple length-prefixed messages on
-                # one connection, so keep serving until the client disconnects.
-                while not self._stop_event.is_set():
-                    try:
-                        length_prefix = self._recv_exact(connection, 2)
-                    except ConnectionError:
-                        break
-                    message_length = struct.unpack("!H", length_prefix)[0]
+
+            threading.Thread(
+                target=self._handle_tcp_connection,
+                args=(connection,),
+                name="ogk-dns-tcp-client",
+                daemon=True,
+            ).start()
+
+
+    def _handle_tcp_connection(self, connection: socket.socket):
+        try:
+            connection.settimeout(4.0)
+
+            while not self._stop_event.is_set():
+                try:
+                    length_prefix = self._recv_exact(connection, 2)
+                    message_length = struct.unpack(
+                        "!H", length_prefix
+                    )[0]
+
                     if message_length < 12:
                         break
-                    query = self._recv_exact(connection, message_length)
-                    reply = self.handle_query(query)
-                    if not reply:
-                        break
-                    connection.sendall(struct.pack("!H", len(reply)) + reply)
-            except (OSError, ConnectionError, struct.error):
-                pass
-            finally:
+
+                    query = self._recv_exact(
+                        connection, message_length
+                    )
+
+                except (ConnectionError, OSError, struct.error):
+                    break
+
                 try:
-                    connection.close()
+                    reply = self.handle_query(query)
+
+                    if not reply:
+                        reply = build_servfail_response(query)
+
+                except Exception as exc:
+                    print(f"[DNS] TCP query error: {exc}")
+                    reply = build_servfail_response(query)
+
+                if not reply:
+                    break
+
+                try:
+                    connection.sendall(
+                        struct.pack("!H", len(reply)) + reply
+                    )
                 except OSError:
-                    pass
+                    break
+
+        finally:
+            try:
+                connection.close()
+            except OSError:
+                pass
 
     def handle_query(self, packet: bytes) -> bytes:
         domain, qtype, _ = parse_dns_qname(packet)
         sld = extract_second_level_domain(domain)
 
         if self.is_blocked(domain):
-            if self.on_event and sld:
-                self.on_event("blocked_domain", sld)
+            print(f"[DNS] BLOCKED: {domain} | qtype={qtype}")
+            self._emit_event("blocked_domain", sld)
             return build_nxdomain_response(packet)
 
-        if self.on_event and sld:
-            self.on_event("domain_query", sld)
+        self._emit_event("domain_query", sld)
 
         if domain in SAFESEARCH_CNAME_MAP:
             # Force IPv4 SafeSearch and prevent IPv6 AAAA bypass
@@ -432,22 +490,202 @@ class LocalDNSProxy:
         return self._forward_upstream(packet)
 
     def _forward_upstream(self, packet: bytes) -> bytes:
-        """Forward DNS to a primary/fallback resolver; retry over TCP if truncated."""
-        last_error: OSError | None = None
-        for server in (self.upstream_dns, self.upstream_dns_fallback):
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upstream:
-                    upstream.settimeout(3.0)
-                    upstream.sendto(packet, server)
-                    response, _ = upstream.recvfrom(65535)
+        """Forward DNS, validate response và retry resolver khi lỗi."""
+        if len(packet) < 12:
+            raise OSError("DNS query không hợp lệ.")
 
-                # DNS header TC bit: retry with TCP to avoid losing large answers.
-                if len(response) >= 4 and (struct.unpack("!H", response[2:4])[0] & 0x0200):
-                    with socket.create_connection(server, timeout=3.0) as upstream_tcp:
-                        upstream_tcp.sendall(struct.pack("!H", len(packet)) + packet)
-                        length = struct.unpack("!H", self._recv_exact(upstream_tcp, 2))[0]
-                        response = self._recv_exact(upstream_tcp, length)
+        tx_id = int.from_bytes(packet[:2], "big")
+        errors = []
+
+        for server in self._upstream_servers:
+            try:
+                with socket.socket(
+                    socket.AF_INET,
+                    socket.SOCK_DGRAM,
+                ) as upstream:
+                    upstream.settimeout(3.0)
+                    upstream.connect(server)
+                    upstream.send(packet)
+                    response = upstream.recv(65535)
+
+                if len(response) < 12:
+                    raise OSError("DNS response quá ngắn.")
+
+                response_id, flags = struct.unpack(
+                    "!HH", response[:4]
+                )
+
+                if response_id != tx_id:
+                    raise OSError("Sai DNS transaction ID.")
+
+                if not (flags & 0x8000):
+                    raise OSError("Gói nhận được không phải DNS response.")
+
+                rcode = flags & 0x000F
+
+                # NXDOMAIN là kết quả hợp lệ, không cần hỏi resolver khác.
+                # SERVFAIL, REFUSED và các lỗi RCODE khác phải thử fallback.
+                if rcode not in (0, 3):
+                    raise OSError(
+                        f"DNS server trả về RCODE={rcode}."
+                    )
+
+                # Nếu response bị cắt, thử lại bằng TCP.
+                if flags & 0x0200:
+                    with socket.create_connection(
+                        server,
+                        timeout=3.0,
+                    ) as upstream_tcp:
+                        upstream_tcp.sendall(
+                            struct.pack("!H", len(packet)) + packet
+                        )
+
+                        length_prefix = self._recv_exact(
+                            upstream_tcp, 2
+                        )
+                        length = struct.unpack(
+                            "!H", length_prefix
+                        )[0]
+
+                        if length < 12:
+                            raise OSError(
+                                "DNS TCP response quá ngắn."
+                            )
+
+                        response = self._recv_exact(
+                            upstream_tcp, length
+                        )
+
+                    if len(response) < 12:
+                        raise OSError(
+                            "DNS TCP response không hợp lệ."
+                        )
+
+                    response_id, flags = struct.unpack(
+                        "!HH", response[:4]
+                    )
+
+                    if (
+                        response_id != tx_id
+                        or not (flags & 0x8000)
+                    ):
+                        raise OSError(
+                            "DNS TCP response không khớp query."
+                        )
+
+                    rcode = flags & 0x000F
+
+                    if rcode not in (0, 3):
+                        raise OSError(
+                            f"DNS TCP server trả về RCODE={rcode}."
+                        )
+
                 return response
+
             except OSError as exc:
-                last_error = exc
-        raise OSError(f"All upstream DNS resolvers failed: {last_error}")
+                errors.append(f"{server[0]}: {exc}")
+                print(
+                    f"[DNS] Upstream {server[0]} thất bại: {exc}"
+                )
+
+        raise OSError(
+            "Tất cả DNS upstream đều thất bại: "
+            + " | ".join(errors)
+        )
+    def _emit_event(self, event_type: str, domain: str):
+        if not self.on_event or not domain:
+            return
+
+        try:
+            self.on_event(event_type, domain)
+        except Exception as exc:
+            print(f"[DNS] Event callback error: {exc}")
+    def set_upstream_dns_servers(self, servers: list[str]):
+        """
+        Ưu tiên DNS của card mạng Windows.
+        DNS công cộng chỉ được dùng làm dự phòng.
+        Gọi trước start().
+        """
+        configured = []
+
+        for value in servers:
+            try:
+                address = ipaddress.ip_address(str(value).strip())
+            except ValueError:
+                continue
+
+            if (
+                address.version != 4
+                or address.is_loopback
+                or address.is_unspecified
+                or address.is_multicast
+            ):
+                continue
+
+            server = (str(address), 53)
+
+            if server not in configured:
+                configured.append(server)
+
+        # Giữ DNS công cộng làm fallback cuối cùng.
+        for server in (
+            self.upstream_dns,
+            self.upstream_dns_fallback,
+        ):
+            if server not in configured:
+                configured.append(server)
+
+        self._upstream_servers = configured
+
+
+    def check_upstream(self):
+        """
+        Kiểm tra DNS upstream trước khi Windows được chuyển sang NRPT.
+        Ném OSError nếu không phân giải được một tên miền kiểm thử.
+        """
+        tx_id = secrets.randbelow(65536)
+        query = build_a_query("example.com", tx_id)
+
+        response = self._forward_upstream(query)
+
+        if len(response) < 12:
+            raise OSError("DNS upstream trả về response không hợp lệ.")
+
+        response_id, flags, _qd, answer_count, _ns, _ar = (
+            struct.unpack("!HHHHHH", response[:12])
+        )
+
+        if response_id != tx_id:
+            raise OSError("DNS upstream trả về sai transaction ID.")
+
+        if not (flags & 0x8000):
+            raise OSError("DNS upstream không trả về DNS response.")
+
+        if (flags & 0x000F) != 0 or answer_count == 0:
+            raise OSError(
+                f"DNS upstream không phân giải được example.com. "
+                f"RCODE={flags & 0x000F}, answers={answer_count}"
+            )
+
+
+    
+def build_servfail_response(query: bytes) -> bytes:
+    """Build a DNS SERVFAIL response (RCODE=2)."""
+    if len(query) < 12:
+        return b""
+
+    tx_id = query[:2]
+    flags = struct.unpack("!H", query[2:4])[0]
+    rd = flags & 0x0100
+
+    resp_flags = 0x8000 | rd | 0x0080 | 0x0002
+
+    header = tx_id + struct.pack("!HHHHH", resp_flags, 1, 0, 0, 0)
+
+    idx = 12
+    while idx < len(query) and query[idx] != 0:
+        idx += 1 + query[idx]
+
+    question_end = min(len(query), idx + 5)
+
+    return header + query[12:question_end]

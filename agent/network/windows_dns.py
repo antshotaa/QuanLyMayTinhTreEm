@@ -9,7 +9,7 @@ The Agent/Windows Service must run elevated (Administrator/LocalSystem).
 """
 
 from __future__ import annotations
-
+import ipaddress
 import base64
 import json
 import os
@@ -308,6 +308,120 @@ Clear-DnsClientCache
         except FileNotFoundError:
             pass
         return True
+    def get_upstream_dns_servers(self) -> list[str]:
+        """
+        Lấy DNS IPv4 của các card mạng đang có default route.
+        Phải gọi trước apply() để tránh dùng nhầm DNS localhost.
+        """
+        if os.name != "nt":
+            return []
+
+        script = r"""
+            $ErrorActionPreference = 'Stop'
+
+            # Lấy các default route IPv4 đang thực sự hoạt động.
+            $routes = @(
+                Get-NetRoute `
+                    -AddressFamily IPv4 `
+                    -DestinationPrefix '0.0.0.0/0' `
+                    -PolicyStore ActiveStore `
+                    -ErrorAction SilentlyContinue
+            )
+
+            $candidates = foreach ($route in $routes) {
+                $adapter = Get-NetAdapter `
+                    -InterfaceIndex $route.InterfaceIndex `
+                    -ErrorAction SilentlyContinue
+
+                $ipInterface = Get-NetIPInterface `
+                    -InterfaceIndex $route.InterfaceIndex `
+                    -AddressFamily IPv4 `
+                    -ErrorAction SilentlyContinue
+
+                if (
+                    $adapter -and
+                    $adapter.Status -eq 'Up' -and
+                    $ipInterface
+                ) {
+                    [PSCustomObject]@{
+                        InterfaceIndex = [int]$route.InterfaceIndex
+                        RouteMetric = [int]$route.RouteMetric
+                        InterfaceMetric = [int]$ipInterface.InterfaceMetric
+                    }
+                }
+            }
+
+            # Chọn duy nhất interface có tổng metric thấp nhất.
+            $best = $candidates |
+                Sort-Object {
+                    $_.RouteMetric + $_.InterfaceMetric
+                } |
+                Select-Object -First 1
+
+            if ($null -eq $best) {
+                throw "Không tìm thấy card mạng IPv4 có default route đang hoạt động."
+            }
+
+            # Chỉ lấy DNS server của interface được Windows ưu tiên.
+            $entries = @(
+                Get-DnsClientServerAddress `
+                    -InterfaceIndex $best.InterfaceIndex `
+                    -AddressFamily IPv4 `
+                    -ErrorAction Stop
+            )
+
+            $servers = @(
+                $entries |
+                ForEach-Object { $_.ServerAddresses } |
+                Where-Object { $_ } |
+                Select-Object -Unique
+            )
+
+            ConvertTo-Json -InputObject $servers -Compress
+            """
+
+        output = self._run_powershell(script)
+
+        try:
+            values = json.loads(output or "[]")
+        except json.JSONDecodeError as exc:
+            raise WindowsDNSConfigurationError(
+                f"Không đọc được DNS server hiện tại của Windows: {output}"
+            ) from exc
+
+        if isinstance(values, str):
+            values = [values]
+
+        if not isinstance(values, list):
+            raise WindowsDNSConfigurationError(
+                "Danh sách DNS server Windows không hợp lệ."
+            )
+
+        result = []
+
+        for value in values:
+            try:
+                address = ipaddress.ip_address(str(value).strip())
+            except ValueError:
+                continue
+
+            # DNS Proxy hiện tại sử dụng socket IPv4 cho upstream.
+            if address.version != 4:
+                continue
+
+            if (
+                address.is_loopback
+                or address.is_unspecified
+                or address.is_multicast
+            ):
+                continue
+
+            normalized = str(address)
+
+            if normalized not in result:
+                result.append(normalized)
+
+        return result
 
 
 def main():

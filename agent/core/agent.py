@@ -4,6 +4,7 @@ import threading
 import time
 import ctypes
 import os
+import queue
 from agent.api.client import APIClientError, AgentAPIClient
 from agent.api.command_listener import CommandListener
 from agent.config import settings
@@ -74,6 +75,15 @@ class OpenGuardAgent:
             on_command=self.enforcer.handle_command,
         )
         self._stop_event = threading.Event()
+        self._dns_event_queue = queue.Queue(maxsize=4096)
+        self._dns_events_stop = threading.Event()
+
+        self._dns_event_thread = threading.Thread(
+            target=self._dns_event_worker,
+            name="ogk-dns-events",
+            daemon=True,
+        )
+        self._dns_event_thread.start()
 
     def _get_access_token(self) -> str | None:
         creds = self.api.get_credentials()
@@ -158,9 +168,44 @@ class OpenGuardAgent:
         self._emit_event("domain_usage", subject, duration_sec)
 
     def _on_dns_event(self, event_type: str, subject: str):
+        """
+        Không thực hiện SQLite hoặc xử lý nặng trong DNS worker.
+        Chỉ đưa sự kiện vào hàng đợi trong bộ nhớ.
+        """
+        try:
+            self._dns_event_queue.put_nowait(
+                (event_type, subject)
+            )
+        except queue.Full:
+            # Chỉ mất một bản ghi thống kê, không làm DNS bị treo.
+            pass
+
+
+    def _dns_event_worker(self):
+        while (
+            not self._dns_events_stop.is_set()
+            or not self._dns_event_queue.empty()
+        ):
+            try:
+                event_type, subject = self._dns_event_queue.get(
+                    timeout=0.2
+                )
+            except queue.Empty:
+                continue
+
+            try:
+                self._process_dns_event(event_type, subject)
+            except Exception as exc:
+                print(f"[DNS] Event worker error: {exc}")
+            finally:
+                self._dns_event_queue.task_done()
+
+
+    def _process_dns_event(self, event_type: str, subject: str):
         if event_type == "domain_query":
             self.domain_usage.record(subject)
-        if event_type == "blocked_domain":
+
+        elif event_type == "blocked_domain":
             self._push_notification(
                 kind="blocked_domain",
                 title="Trang web tạm thời bị chặn",
@@ -168,6 +213,7 @@ class OpenGuardAgent:
                 reason="Tên miền thuộc danh sách hoặc nhóm nội dung hạn chế theo độ tuổi.",
                 rule_owner="Phụ huynh",
             )
+
         self._emit_event(event_type, subject, 0)
 
     def _on_monitor_event(self, event_type: str, subject: str, duration_sec: int):
@@ -298,30 +344,144 @@ class OpenGuardAgent:
                 "Tạm thời không áp dụng lịch tuần từ cache cũ."
             )
         if enable_dns_proxy:
-            self.dns_proxy.start()
+            proxy_started = False
+            nrpt_may_be_active = os.name == "nt"
+
             try:
-                self._windows_dns_active = self.windows_dns.apply()
+                # Bước 1: Khởi động Proxy trước để xử lý NRPT cũ còn sót.
+                self.dns_proxy.start()
+                proxy_started = True
+
+                # Bước 2: Khôi phục cấu hình DNS từ lần chạy trước.
+                restored = self.windows_dns.restore()
+
+                if os.name == "nt" and not restored:
+                    raise WindowsDNSConfigurationError(
+                        "Không xác nhận được việc khôi phục DNS Windows cũ."
+                    )
+
+                nrpt_may_be_active = False
+                self._windows_dns_active = False
+
+                # Bước 3: Lấy DNS server IPv4 của Windows.
+                upstream_servers = (
+                    self.windows_dns.get_upstream_dns_servers()
+                )
+
+                # Bước 4: Cấu hình upstream cho DNS Proxy.
+                self.dns_proxy.set_upstream_dns_servers(
+                    upstream_servers
+                )
+
+                print(
+                    "[DNS] Windows upstream DNS: "
+                    + (
+                        ", ".join(upstream_servers)
+                        if upstream_servers
+                        else "Không tìm thấy DNS IPv4, sử dụng resolver dự phòng."
+                    )
+                )
+
+                # Bước 5: Kiểm tra phân giải DNS thực tế.
+                self.dns_proxy.check_upstream()
+
+                print("[DNS] Upstream health check: OK")
+
                 if self._stop_event.is_set():
-                    self.windows_dns.restore()
+                    self.dns_proxy.stop()
+                    return
+
+                # Bước 6: Áp dụng NRPT sau khi Proxy đã hoạt động.
+                nrpt_may_be_active = os.name == "nt"
+
+                self._windows_dns_active = (
+                    self.windows_dns.apply()
+                )
+
+                if os.name == "nt" and not self._windows_dns_active:
+                    raise WindowsDNSConfigurationError(
+                        "Windows không áp dụng được NRPT."
+                    )
+
+                nrpt_may_be_active = self._windows_dns_active
+
+                if self._stop_event.is_set():
+                    restored = self.windows_dns.restore()
+
+                    if os.name == "nt" and not restored:
+                        raise WindowsDNSConfigurationError(
+                            "Không thể khôi phục NRPT khi Agent đang dừng."
+                        )
+
+                    nrpt_may_be_active = False
                     self._windows_dns_active = False
                     self.dns_proxy.stop()
                     return
+
                 self._push_notification(
                     kind="dns_filter_active",
                     title="Đã bật lọc website toàn hệ thống",
                     subject="Windows DNS",
-                    reason="DNS của Windows đang được chuyển qua OpenGuard Kids DNS Proxy.",
+                    reason=(
+                        "DNS của Windows đang được chuyển qua "
+                        "OpenGuard Kids DNS Proxy."
+                    ),
                     rule_owner="OpenGuard Kids",
                 )
-            except WindowsDNSConfigurationError as exc:
+
+            except Exception as exc:
+                restore_ok = not nrpt_may_be_active
+
+                # Nếu NRPT có thể đã được cài, phải thử gỡ trước.
+                if nrpt_may_be_active:
+                    try:
+                        restored = self.windows_dns.restore()
+                        restore_ok = (
+                            os.name != "nt" or restored
+                        )
+                    except Exception as restore_exc:
+                        restore_ok = False
+                        print(
+                            "[DNS] LỖI khôi phục DNS Windows: "
+                            f"{restore_exc}"
+                        )
+
+                if restore_ok:
+                    self._windows_dns_active = False
+
+                    if proxy_started:
+                        self.dns_proxy.stop()
+
+                    print(
+                        "[DNS] Đã khôi phục DNS Windows. "
+                        "DNS filtering không được bật."
+                    )
+
+                else:
+                    # NRPT có thể vẫn trỏ đến localhost.
+                    # Không chủ động tắt Proxy nếu nó đã khởi động.
+                    self._windows_dns_active = True
+
+                    print(
+                        "[DNS] CẢNH BÁO NGHIÊM TRỌNG: "
+                        "Không xác nhận được việc gỡ NRPT. "
+                        "Giữ DNS Proxy hoạt động để tránh làm mất "
+                        "DNS khi Windows vẫn chuyển truy vấn về localhost."
+                    )
+
                 message = (
-                    "DNS Proxy đang chạy nội bộ nhưng chưa được gắn vào DNS Windows. "
-                    "Hãy chạy Agent/Service bằng quyền Administrator. "
+                    "Không thể bật DNS filtering. "
                     f"Chi tiết: {exc}"
                 )
-                print(f"Cảnh báo: {message}")
-                self._windows_dns_active = False
-                
+
+                if not restore_ok:
+                    message += (
+                        " Không khôi phục được NRPT. "
+                        "Cần kiểm tra cấu hình DNS Windows."
+                    )
+
+                print(f"[DNS] {message}")
+
                 self._push_notification(
                     kind="dns_filter_warning",
                     title="Chưa bật được lọc website toàn hệ thống",
@@ -329,13 +489,14 @@ class OpenGuardAgent:
                     reason=message,
                     rule_owner="OpenGuard Kids",
                 )
+
         else:
-            # If DNS filtering was disabled for this run, remove a stale NRPT
-            # redirection left by a previous unclean shutdown (when elevated).
             try:
                 self.windows_dns.restore()
             except WindowsDNSConfigurationError as exc:
-                print(f"Cảnh báo: không thể khôi phục cấu hình DNS cũ: {exc}")
+                print(
+                    f"Cảnh báo: không thể khôi phục cấu hình DNS cũ: {exc}"
+                )
 
         self.command_listener.start()
 
@@ -434,7 +595,11 @@ class OpenGuardAgent:
             # the administrator can run `python -m agent.network.windows_dns --restore`.
             print(f"LỖI: không khôi phục được DNS Windows khi Agent dừng: {exc}")
         self.dns_proxy.stop()
-        # Stop DNS input before closing pending estimated domain sessions.
+
+        self._dns_events_stop.set()
+        self._dns_event_queue.join()
+        self._dns_event_thread.join(timeout=5)
+
         self.domain_usage.flush_expired(force=True)
     def _acquire_instance_mutex(self):
         if os.name != "nt":
