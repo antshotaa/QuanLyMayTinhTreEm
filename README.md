@@ -556,6 +556,11 @@ Các hướng phát triển tiếp theo:
 
 **Tên dự án:** OpenGuard Kids.
 
+**Nhóm sinh viên thực hiện:**
+- Dương Tấn An — MSSV: `25120014`
+- Nguyễn Thành An — MSSV: `25120015`
+- Đinh Quý Thiện Minh — MSSV: `25120482`
+
 **Đơn vị:** Khoa Công nghệ Thông tin – Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM.
 
 **Repository:** https://github.com/antshotaa/QuanLyMayTinhTreEm
