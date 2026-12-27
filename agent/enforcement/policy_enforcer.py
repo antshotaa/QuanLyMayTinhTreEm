@@ -62,7 +62,10 @@ class PolicyEnforcer:
         expected = hmac.new(self._get_policy_secret(), canonical, hashlib.sha256).hexdigest()
         return hmac.compare_digest(expected, sig)
 
-    def load_cached_policy(self) -> dict | None:
+    def load_cached_policy(
+        self,
+        expected_device_id: str | None = None,
+    ) -> dict | None:
         with get_connection() as conn:
             row = conn.execute(
                 """
@@ -71,6 +74,7 @@ class PolicyEnforcer:
                 WHERE id = 1
                 """
             ).fetchone()
+
         if row is None:
             return None
         raw_payload = row["payload"]
@@ -102,7 +106,29 @@ class PolicyEnforcer:
             ) from exc
 
         if not self.verify_signature(policy):
+            print("[POLICY] Bỏ cache: chữ ký không hợp lệ.")
             return None
+
+        cached_device_id = str(policy.get("device_id") or "")
+
+        if (
+            expected_device_id
+            and cached_device_id != expected_device_id
+        ):
+            print(
+                "[POLICY] Bỏ cache cũ: "
+                f"cached_device={cached_device_id}, "
+                f"current_device={expected_device_id}"
+            )
+            return None
+
+        cached_version = int(row["policy_version"])
+        payload_version = int(policy.get("policy_version", 1))
+
+        if cached_version != payload_version:
+            print("[POLICY] Bỏ cache: phiên bản không đồng nhất.")
+            return None
+
         self._apply_to_modules(policy)
 
         return policy
@@ -172,26 +198,22 @@ class PolicyEnforcer:
             ),
         )
 
-    def is_within_allowed_schedule(self, now: datetime | None = None) -> bool:
+    def is_within_allowed_schedule(
+        self,
+        now: datetime | None = None,
+    ) -> bool:
         schedule = self.current_policy.get("schedule") or []
 
-        if len(schedule) != 7:
+        if not isinstance(schedule, list) or len(schedule) != 7:
             return True
-
-        dt = now or datetime.now()
+        dt = now or datetime.now().astimezone()
         day_slots = schedule[dt.weekday()]
-
-        if len(day_slots) != 48:
+        if not isinstance(day_slots, list) or len(day_slots) != 48:
             return True
+        slot_index = (dt.hour * 2 + (1 if dt.minute >= 30 else 0))
 
-        slot_index = dt.hour * 2 + (1 if dt.minute >= 30 else 0)
         allowed = bool(day_slots[slot_index])
-
-        print(
-            f"[SCHEDULE] weekday={dt.weekday()}, "
-            f"time={dt.strftime('%H:%M')}, "
-            f"slot={slot_index}, allowed={allowed}"
-        )
+        return allowed
 
     def wipe_local_data(self) -> int:
         """Delete queued local events when parent triggers 'Xóa toàn bộ dữ liệu' (F3)."""

@@ -2,7 +2,8 @@ from collections import deque
 from datetime import datetime, timezone
 import threading
 import time
-
+import ctypes
+import os
 from agent.api.client import APIClientError, AgentAPIClient
 from agent.api.command_listener import CommandListener
 from agent.config import settings
@@ -30,17 +31,22 @@ class OpenGuardAgent:
         enforce_os_lock: bool = True,
     ):
         init_db()
+        self._instance_mutex_handle = None
+        self._instance_mutex_kernel32 = None
+        self._instance_mutex_conflict = False
         self.child_id = child_id
         self.enforce_os_lock = enforce_os_lock
         self.api = AgentAPIClient()
         credentials = self.api.get_credentials()
         device_id = credentials.get("device_id", "") if credentials else ""
+        self.device_id = device_id
         self._notif_lock = threading.Lock()
         self._notifications: deque[dict] = deque(maxlen=50)
         self._recent_requests: deque[dict] = deque(maxlen=15)
         self._processed_command_ids: deque[str] = deque(maxlen=200)
         self._processed_command_set: set[str] = set()
         self._schedule_locked: bool = False
+        self._policy_sync_ok = False
 
         self.dns_proxy = LocalDNSProxy(
             listen_port=dns_port,
@@ -56,6 +62,7 @@ class OpenGuardAgent:
             on_lock_action=self._on_lock_action,
             device_id=device_id,
         )
+        
         self.domain_usage = DomainUsageTracker(on_session=self._on_domain_usage)
         self.enforcer = PolicyEnforcer(
             dns_proxy=self.dns_proxy,
@@ -190,48 +197,106 @@ class OpenGuardAgent:
             )
         self._emit_event(event_type, subject, duration_sec)
 
-    def sync_with_server(self):
+    def sync_with_server(self, force_policy_refresh: bool = False) -> bool:
+        refresh_required = force_policy_refresh
+
         try:
             hb = self.api.send_heartbeat(
                 status="locked" if self.usage_tracker.is_locked else "active",
                 quota_used_sec=self.usage_tracker.used_seconds,
                 policy_version=self.enforcer.current_version,
             )
+
             self.enforcer.last_sync_at = datetime.now(timezone.utc)
+
             if hb.get("child_id"):
                 self.child_id = hb["child_id"]
+
             if hb.get("server_time"):
                 self.usage_tracker.sync_server_time(
-                    hb["server_time"], int(hb.get("clock_skew_sec", 0))
+                    hb["server_time"],
+                    int(hb.get("clock_skew_sec", 0)),
                 )
+
+            # Xử lý lệnh từ phụ huynh.
             for cmd in hb.get("commands", []):
                 cmd_id = str(cmd.get("id") or cmd.get("command_id") or "")
+
                 if cmd_id and cmd_id in self._processed_command_set:
                     continue
+
                 self.enforcer.handle_command(cmd)
+
                 if cmd_id:
                     if len(self._processed_command_ids) >= self._processed_command_ids.maxlen:
                         oldest = self._processed_command_ids.popleft()
                         self._processed_command_set.discard(oldest)
+
                     self._processed_command_ids.append(cmd_id)
                     self._processed_command_set.add(cmd_id)
-            if hb.get("policy_outdated"):
+
+            refresh_required = (
+                refresh_required or bool(hb.get("policy_outdated"))
+            )
+
+            if refresh_required:
+                # Không tiếp tục dùng lịch cache nếu Server báo cần cập nhật
+                # nhưng việc tải chính sách mới chưa hoàn tất.
+                self._policy_sync_ok = False
+
                 policy = self.api.fetch_policy()
+
+                if policy.get("device_id") != self.device_id:
+                    raise PolicyVerificationError(
+                        "Policy không thuộc thiết bị Agent hiện tại."
+                    )
+
+                # Xác minh HMAC và cập nhật cache + các module
                 self.enforcer.apply_policy(policy, verify=True)
+                schedule = policy.get("schedule") or []
+                all_allowed = (
+                    isinstance(schedule, list)
+                    and len(schedule) == 7
+                    and all(
+                        isinstance(day, list)
+                        and len(day) == 48
+                        and all(bool(slot) for slot in day)
+                        for day in schedule
+                    )
+                )
+
+                self._policy_sync_ok = True
+
                 if self._windows_dns_active:
                     try:
                         self.windows_dns.flush_cache()
                     except WindowsDNSConfigurationError as exc:
-                        print(f"Cảnh báo: không thể xóa DNS cache sau khi cập nhật policy: {exc}")
-            self.api.flush_event_queue()
-        except (APIClientError, PolicyVerificationError):
-            self.enforcer.check_offline_policy_expiry()
+                        print(f"Cảnh báo DNS cache: {exc}")
 
-    def start(self, enable_dns_proxy: bool = True):
-        self.enforcer.load_cached_policy()
-        # Fetch the enrolled device's current policy before redirecting Windows DNS.
-        # Otherwise a freshly paired device can start the proxy with an empty blocklist.
-        self.sync_with_server()
+            self.api.flush_event_queue()
+            return True
+
+        except (APIClientError, PolicyVerificationError) as exc:
+            if refresh_required:
+                self._policy_sync_ok = False
+
+            self.enforcer.check_offline_policy_expiry()
+            return False
+
+    def start_impl(self, enable_dns_proxy: bool = True):
+        self._policy_sync_ok = False
+        self.enforcer.load_cached_policy(
+            expected_device_id=self.device_id
+        )
+        sync_ok = self.sync_with_server(
+            force_policy_refresh=True
+        )
+
+        if not sync_ok:
+            print(
+                "[WARNING] Chưa xác thực được policy mới. "
+                "Tạm thời không áp dụng lịch tuần từ cache cũ."
+            )
         if enable_dns_proxy:
             self.dns_proxy.start()
             try:
@@ -284,41 +349,80 @@ class OpenGuardAgent:
                 session_locked=session_locked,
             )
 
-            in_schedule = self.enforcer.is_within_allowed_schedule()
-            schedule_lock_reason = "Ngoài khung giờ cho phép trong lịch tuần"
-            if not in_schedule and self.usage_tracker.has_extra_time:
-                # Còn thời gian được cộng thêm: cho phép vượt lịch tuần
-                self._schedule_locked = False
+            if self._policy_sync_ok:
+                now_local = datetime.now().astimezone()
 
-            elif not in_schedule:
-                if not self.usage_tracker.is_locked:
-                    self._schedule_locked = True
-                    self.usage_tracker.force_lock(schedule_lock_reason)
+                in_schedule = self.enforcer.is_within_allowed_schedule(
+                    now_local
+                )
 
-            elif self._schedule_locked:
-                # Chỉ mở khóa nếu nguyên nhân khóa thực sự là lịch tuần
-                if (
-                    self.usage_tracker.is_locked
-                    and self.usage_tracker.lock_reason == schedule_lock_reason
-                ):
-                    self.usage_tracker.force_unlock(
-                        "Đã đến khung giờ cho phép trong lịch tuần"
+                schedule_lock_reason = (
+                    "Ngoài khung giờ cho phép trong lịch tuần"
+                )
+
+                if not in_schedule:
+                    schedule = self.enforcer.current_policy.get("schedule") or []
+
+                    day_index = now_local.weekday()
+                    slot_index = (
+                        now_local.hour * 2
+                        + (1 if now_local.minute >= 30 else 0)
                     )
 
-                self._schedule_locked = False
+                    raw_value = None
 
+                    if (
+                        len(schedule) == 7
+                        and len(schedule[day_index]) == 48
+                    ):
+                        raw_value = schedule[day_index][slot_index]
+
+                    if self.usage_tracker.has_extra_time:
+                        if (
+                            self.usage_tracker.is_locked
+                            and self.usage_tracker.lock_reason == schedule_lock_reason
+                        ):
+                            self.usage_tracker.force_unlock(
+                                "Được sử dụng thời gian cộng thêm"
+                            )
+
+                    elif not self.usage_tracker.is_locked:
+                        self.usage_tracker.force_lock(schedule_lock_reason)
+
+                else:
+                    if (
+                        self.usage_tracker.is_locked
+                        and self.usage_tracker.lock_reason == schedule_lock_reason
+                    ):
+                        self.usage_tracker.force_unlock(
+                            "Đã đến khung giờ cho phép trong lịch tuần"
+                        )
+
+            else:
+                # Chưa có policy mới đã xác thực: không khóa theo lịch cache cũ.
+                pass
             # Re-enforce OS lock if agent is in locked state but child unlocked Windows manually
             if self.usage_tracker.is_locked and not session_locked and self.enforce_os_lock:
                 lock_workstation(dry_run=False)
 
             now = time.monotonic()
             if now - last_heartbeat >= settings.heartbeat_interval:
-                self.sync_with_server()
+                self.sync_with_server(force_policy_refresh=not self._policy_sync_ok)
                 last_heartbeat = now
 
             self._stop_event.wait(5.0)
 
+    def start(self, enable_dns_proxy: bool = True):
+        self._acquire_instance_mutex()
+        try:
+            self.start_impl(enable_dns_proxy)
+        finally:
+            self._release_instance_mutex()
+
     def stop(self):
+        if self._instance_mutex_conflict:
+            return
+            
         self._stop_event.set()
         self.command_listener.stop()
         self.process_monitor.stop()
@@ -332,3 +436,59 @@ class OpenGuardAgent:
         self.dns_proxy.stop()
         # Stop DNS input before closing pending estimated domain sessions.
         self.domain_usage.flush_expired(force=True)
+    def _acquire_instance_mutex(self):
+        if os.name != "nt":
+            return
+
+        if self._instance_mutex_handle is not None:
+            return
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_wchar_p,
+        ]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        name = "Global\\OpenGuardKidsAgentSingleton"
+
+        handle = kernel32.CreateMutexW(None, False, name)
+
+        if not handle:
+            error = ctypes.get_last_error()
+            self._instance_mutex_conflict = True
+            raise OSError(
+                error,
+                "Không thể tạo mutex bảo vệ Agent."
+            )
+
+        error = ctypes.get_last_error()
+
+        if error == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            self._instance_mutex_conflict = True
+
+            raise RuntimeError(
+                "OpenGuard Kids Agent đã chạy ở một tiến trình khác. "
+                "Không khởi chạy Agent thứ hai."
+            )
+
+        self._instance_mutex_kernel32 = kernel32
+        self._instance_mutex_handle = handle
+
+
+    def _release_instance_mutex(self):
+        if self._instance_mutex_handle is None:
+            return
+
+        self._instance_mutex_kernel32.CloseHandle(
+            self._instance_mutex_handle
+        )
+
+        self._instance_mutex_handle = None
+        self._instance_mutex_kernel32 = None

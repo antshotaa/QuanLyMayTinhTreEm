@@ -1,4 +1,5 @@
 from datetime import datetime
+import traceback
 import time
 from typing import Callable
 
@@ -185,8 +186,10 @@ class UsageTracker:
         self._locked = True
         self._lock_reason = reason
         self._save_state()
+
         if self.on_event:
             self.on_event("locked", reason, 0)
+
         if self.on_lock_action:
             self.on_lock_action(reason)
 
