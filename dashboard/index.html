@@ -352,7 +352,10 @@
               <textarea id="blockedDomains" rows="7"></textarea>
               <label for="allowedDomains">Tên miền được phép (ngoại lệ)</label>
               <textarea id="allowedDomains" rows="4"></textarea>
-              <small>Mạng xã hội, trò chơi và nội dung không phù hợp bị chặn mặc định. Muốn mở một trang, thêm vào ô này. Nếu một miền có ở cả hai ô thì vẫn bị chặn.</small>
+              <small>Mở riêng từng trang, kể cả khi nhóm của nó đang bị chặn. Nếu một miền có ở cả hai ô thì vẫn bị chặn.</small>
+              <label><input id="catSocial" type="checkbox" style="width: auto;" /> Chặn cả nhóm mạng xã hội (Facebook, Instagram, TikTok, Zalo, LinkedIn...)</label>
+              <label><input id="catGames" type="checkbox" style="width: auto;" /> Chặn cả nhóm trò chơi (Roblox, Minecraft, Chess.com...)</label>
+              <small>Nội dung không phù hợp lứa tuổi luôn bị chặn.</small>
               <button id="apply611PresetBtn" class="soft small" type="button" style="margin-top: 8px;">
                 Điền mẫu chặn mặc định 6–11 tuổi (MXH + Trò chơi + Mô phỏng)
               </button>
@@ -691,6 +694,9 @@
       $("blockedApps").value = (policy.blocked_apps || []).join("\n");
       $("blockedDomains").value = (policy.blocked_domains || []).join("\n");
       $("allowedDomains").value = (policy.allowed_domains || []).join("\n");
+      const categories = policy.blocked_categories ?? ["social_media", "games"];
+      $("catSocial").checked = categories.includes("social_media");
+      $("catGames").checked = categories.includes("games");
 
       if (Array.isArray(policy.schedule) && policy.schedule.length === 7 && policy.schedule[0].length === 48) {
         scheduleMatrix = policy.schedule.map((row) => row.map((v) => (v ? 1 : 0)));
@@ -993,6 +999,11 @@
             blocked_apps: $("blockedApps").value.split("\n").map((s) => s.trim()).filter(Boolean),
             blocked_domains: $("blockedDomains").value.split("\n").map((s) => s.trim()).filter(Boolean),
             allowed_domains: $("allowedDomains").value.split("\n").map((s) => s.trim()).filter(Boolean),
+            blocked_categories: [
+              ...($("catSocial").checked ? ["social_media"] : []),
+              ...($("catGames").checked ? ["games"] : []),
+              "age_inappropriate",
+            ],
             schedule: scheduleMatrix,
           }),
         });
@@ -1003,7 +1014,7 @@
 
     $("deleteChildDataBtn").onclick = async () => {
       const cid = $("pairChildSelect").value;
-      if (!cid || !confirm(`Xác nhận xóa toàn bộ dữ liệu hoạt động của ${cid}?`)) return;
+      if (!cid || !confirm(`Xóa toàn bộ dữ liệu hoạt động của ${cid}?\n\nBộ đếm thời gian hôm nay cũng về 0, con được dùng lại đủ hạn mức. Chính sách và nhật ký kiểm toán được giữ lại.`)) return;
       try {
         await apiFetch(`/children/${encodeURIComponent(cid)}/data`, { method: "DELETE" });
         setMsg("globalMessage", `Đã xóa toàn bộ dữ liệu của ${cid} (server + lệnh xóa đệm agent).`);

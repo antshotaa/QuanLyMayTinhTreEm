@@ -52,6 +52,11 @@ class DomainUsageTracker:
         observed = max(0.0, session.last_seen_mono - session.started_mono)
         return max(self.minimum_estimated_sec, int(observed) + self.minimum_estimated_sec)
 
+    def clear(self):
+        """Bỏ các phiên đang mở mà không ghi lại."""
+        with self._lock:
+            self._sessions.clear()
+
     def flush_expired(self, now: float | None = None, force: bool = False):
         current = time.monotonic() if now is None else float(now)
         completed: list[tuple[str, int]] = []

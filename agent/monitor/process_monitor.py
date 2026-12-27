@@ -242,6 +242,11 @@ class ProcessMonitor:
             self.on_event("app_start", new_name, 0)
 
 
+    def reset_session(self):
+        """Quên phiên đang mở để không ghi thời lượng từ trước lúc xóa."""
+        self._foreground_name = None
+        self._foreground_started_mono = None
+
     def stop(self):
         """Đóng phiên ứng dụng foreground khi Agent dừng."""
         self._set_foreground_app(None, time.monotonic())

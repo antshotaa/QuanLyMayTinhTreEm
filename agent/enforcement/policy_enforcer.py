@@ -58,6 +58,8 @@ class PolicyEnforcer:
         # Chỉ ký khi có dữ liệu, để chữ ký của chính sách cũ vẫn hợp lệ.
         if policy.get("allowed_domains"):
             data["allowed_domains"] = policy["allowed_domains"]
+        if policy.get("blocked_categories") is not None:
+            data["blocked_categories"] = policy["blocked_categories"]
         canonical = json.dumps(
             data,
             sort_keys=True,
@@ -221,9 +223,15 @@ class PolicyEnforcer:
         return allowed
 
     def wipe_local_data(self) -> int:
-        """Delete queued local events when parent triggers 'Xóa toàn bộ dữ liệu' (F3)."""
+        """Delete local activity data when parent triggers 'Xóa toàn bộ dữ liệu' (F3)."""
         with get_connection() as conn:
             deleted = conn.execute("DELETE FROM event_queue").rowcount
+            conn.execute("DELETE FROM usage_state")
+            conn.execute(
+                "DELETE FROM usage_state_by_device WHERE device_id != ?",
+                (self.usage_tracker.device_id,),
+            )
+        self.usage_tracker.reset_usage()
         return deleted
 
     def check_offline_policy_expiry(self, now: datetime | None = None) -> bool:

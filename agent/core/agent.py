@@ -19,12 +19,17 @@ from agent.monitor.windows_platform import (
 from agent.network.dns_proxy import LocalDNSProxy
 from agent.network.domain_usage import DomainUsageTracker
 from agent.network.windows_dns import WindowsDNSManager, WindowsDNSConfigurationError
-from agent.storage.local_store import init_db
+from agent.storage.local_store import command_was_processed, init_db, mark_command_processed
 
 
 # Một trang web có thể gửi hàng chục truy vấn DNS tới cùng một miền bị chặn.
 BLOCK_POPUP_COOLDOWN_SEC = 300
 BLOCK_EVENT_COOLDOWN_SEC = 60
+CATEGORY_LABELS = {
+    "social_media": "Mạng xã hội",
+    "games": "Trò chơi",
+    "age_inappropriate": "Nội dung không phù hợp lứa tuổi",
+}
 
 
 class OpenGuardAgent:
@@ -49,8 +54,7 @@ class OpenGuardAgent:
         self._notif_lock = threading.Lock()
         self._notifications: deque[dict] = deque(maxlen=50)
         self._recent_requests: deque[dict] = deque(maxlen=15)
-        self._processed_command_ids: deque[str] = deque(maxlen=200)
-        self._processed_command_set: set[str] = set()
+        self._command_lock = threading.Lock()
         self._schedule_locked: bool = False
         self._policy_sync_ok = False
         self._blocked_popup_at: dict[str, float] = {}
@@ -79,7 +83,7 @@ class OpenGuardAgent:
         )
         self.command_listener = CommandListener(
             token_provider=self._get_access_token,
-            on_command=self.enforcer.handle_command,
+            on_command=self._run_command,
         )
         self._stop_event = threading.Event()
         self._dns_event_queue = queue.Queue(maxsize=4096)
@@ -217,15 +221,23 @@ class OpenGuardAgent:
             if self._cooldown_passed(
                 self._blocked_popup_at, subject, now, BLOCK_POPUP_COOLDOWN_SEC
             ):
+                category = self.dns_proxy.category_block(subject)
+                rule_owner = "Phụ huynh"
+                reason = "Tên miền nằm trong danh sách hạn chế."
+                if category:
+                    label = CATEGORY_LABELS.get(category, category)
+                    reason = f"Tên miền thuộc nhóm {label} đang bị chặn."
+                    if self.enforcer.current_policy.get("blocked_categories") is None:
+                        rule_owner = "Mặc định cho lứa tuổi 6–11"
                 self._push_notification(
                     kind="blocked_domain",
                     title="Trang web tạm thời bị chặn",
                     subject=subject,
                     reason=(
-                        "Tên miền thuộc danh sách hoặc nhóm nội dung hạn chế theo độ tuổi. "
-                        "Có thể trang em đang xem hoặc Windows tự kết nối tới miền này."
+                        f"{reason} Có thể trang em đang xem hoặc "
+                        "Windows tự kết nối tới miền này."
                     ),
-                    rule_owner="Phụ huynh",
+                    rule_owner=rule_owner,
                 )
             if not self._cooldown_passed(
                 self._blocked_event_at, subject, now, BLOCK_EVENT_COOLDOWN_SEC
@@ -271,6 +283,35 @@ class OpenGuardAgent:
             )
         self._emit_event(event_type, subject, duration_sec)
 
+    def _run_command(self, cmd: dict):
+        """Chạy mỗi lệnh đúng một lần, kể cả sau khi Agent khởi động lại."""
+        cmd_id = cmd.get("id") or cmd.get("command_id")
+        key = f"{self.device_id}|{cmd_id}" if cmd_id else ""
+        with self._command_lock:
+            if key and command_was_processed(key):
+                return
+            if cmd.get("command") == "wipe_local_data":
+                self._forget_activity()
+            self.enforcer.handle_command(cmd)
+            if key:
+                mark_command_processed(key)
+
+    def _forget_activity(self):
+        """Xóa dấu vết hoạt động đang nằm trong bộ nhớ Agent."""
+        while True:
+            try:
+                self._dns_event_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._dns_event_queue.task_done()
+        self.domain_usage.clear()
+        self.process_monitor.reset_session()
+        with self._notif_lock:
+            self._notifications.clear()
+            self._recent_requests.clear()
+        self._blocked_popup_at.clear()
+        self._blocked_event_at.clear()
+
     def sync_with_server(self, force_policy_refresh: bool = False) -> bool:
         refresh_required = force_policy_refresh
 
@@ -294,20 +335,7 @@ class OpenGuardAgent:
 
             # Xử lý lệnh từ phụ huynh.
             for cmd in hb.get("commands", []):
-                cmd_id = str(cmd.get("id") or cmd.get("command_id") or "")
-
-                if cmd_id and cmd_id in self._processed_command_set:
-                    continue
-
-                self.enforcer.handle_command(cmd)
-
-                if cmd_id:
-                    if len(self._processed_command_ids) >= self._processed_command_ids.maxlen:
-                        oldest = self._processed_command_ids.popleft()
-                        self._processed_command_set.discard(oldest)
-
-                    self._processed_command_ids.append(cmd_id)
-                    self._processed_command_set.add(cmd_id)
+                self._run_command(cmd)
 
             refresh_required = (
                 refresh_required or bool(hb.get("policy_outdated"))

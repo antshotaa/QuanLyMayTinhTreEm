@@ -18,8 +18,27 @@ def get_connection():
         conn.close()
 
 
+def command_was_processed(key: str) -> bool:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM processed_commands WHERE command_key = ?", (key,)
+        ).fetchone()
+    return row is not None
+
+
+def mark_command_processed(key: str):
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO processed_commands (command_key) VALUES (?)",
+            (key,),
+        )
+
+
 def init_db():
     with get_connection() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS processed_commands (command_key TEXT PRIMARY KEY)"
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS agent_credentials (

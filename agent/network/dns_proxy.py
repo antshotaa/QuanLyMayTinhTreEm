@@ -254,6 +254,15 @@ class LocalDNSProxy:
         with self._lock:
             self._blocked_categories = {c.strip().lower() for c in categories if c and c.strip()}
 
+    def category_block(self, domain: str) -> str | None:
+        """Nhóm khiến domain bị chặn; None nếu do danh sách riêng hoặc không theo nhóm."""
+        d = domain.lower().strip(".")
+        with self._lock:
+            if any(d == r or d.endswith(f".{r}") for r in self._blocked_domains):
+                return None
+            category = self.classifier.classify(d)
+            return category if category in self._blocked_categories else None
+
     def apply_age_6_11_default_policy(self):
         self.update_blocked_categories(self.classifier.default_age_6_11_blocked)
 

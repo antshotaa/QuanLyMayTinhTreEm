@@ -173,6 +173,17 @@ class UsageTracker:
         self._lock_reason = ""
         self._save_state()
 
+    def reset_usage(self):
+        """Phụ huynh xóa dữ liệu: bộ đếm hôm nay về 0, giữ lệnh khóa thủ công."""
+        self._used_sec = 0.0
+        self._extra_sec = 0.0
+        self._warned_thresholds.clear()
+        self._grace_started_mono = None
+        if self._lock_reason == "Daily screen-time quota reached":
+            self._locked = False
+            self._lock_reason = ""
+        self._save_state()
+
     def add_extra_minutes(self, minutes: int, reason: str = "Parent granted extra time"):
         self._extra_sec += max(0, minutes) * 60
         self._locked = False

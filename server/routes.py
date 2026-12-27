@@ -308,6 +308,7 @@ def browser_test_domain_is_blocked(
     domain: str,
     blocked_domains: list[str],
     allowed_domains: list[str] | None = None,
+    blocked_categories: list[str] | None = None,
 ) -> bool:
     """Use the same explicit-domain and default age-category rules as the Agent."""
     host = domain.lower().rstrip(".")
@@ -335,11 +336,13 @@ def browser_test_domain_is_blocked(
     if blocked_len:
         return True
 
-    # PolicyPayload currently has no custom blocked_categories field. The Agent
-    # applies DomainClassifier.default_age_6_11_blocked when it is absent, so
-    # Browser Test must use that exact same fallback or it will disagree with DNS.
-    category = browser_test_domain_classifier.classify(host)
-    return category in browser_test_domain_classifier.default_age_6_11_blocked
+    # Same fallback as the Agent: None means the age 6-11 default categories.
+    categories = (
+        browser_test_domain_classifier.default_age_6_11_blocked
+        if blocked_categories is None
+        else set(blocked_categories)
+    )
+    return browser_test_domain_classifier.classify(host) in categories
 
 
 def get_browser_test_device_and_policy(child_id: str):
@@ -459,7 +462,8 @@ async def check_browser_test_domain(
     domain = normalize_browser_test_domain(body.domain)
     device_id, policy = get_browser_test_device_and_policy(child_id)
     blocked = browser_test_domain_is_blocked(
-        domain, policy.blocked_domains, policy.allowed_domains
+        domain, policy.blocked_domains, policy.allowed_domains,
+        policy.blocked_categories,
     )
     if blocked:
         event = Event(
@@ -498,7 +502,8 @@ async def record_browser_test_visit(
     domain = normalize_browser_test_domain(body.domain)
     device_id, policy = get_browser_test_device_and_policy(child_id)
     if browser_test_domain_is_blocked(
-        domain, policy.blocked_domains, policy.allowed_domains
+        domain, policy.blocked_domains, policy.allowed_domains,
+        policy.blocked_categories,
     ):
         raise HTTPException(
             status_code=403,
@@ -539,7 +544,8 @@ async def record_browser_test_blocked(
     domain = normalize_browser_test_domain(body.domain)
     device_id, policy = get_browser_test_device_and_policy(child_id)
     if not browser_test_domain_is_blocked(
-        domain, policy.blocked_domains, policy.allowed_domains
+        domain, policy.blocked_domains, policy.allowed_domains,
+        policy.blocked_categories,
     ):
         raise HTTPException(400, "Tên miền này không nằm trong danh sách bị chặn.")
 
@@ -1473,19 +1479,40 @@ async def delete_child_data(
         conn.execute("DELETE FROM unlock_requests WHERE child_id = ?", (child_id,))
 
         now_iso = datetime.now(timezone.utc).isoformat()
+        wipe_commands = []
         for dev in device_rows:
+            device_id = dev["device_id"]
+            # Thời lượng hôm nay trên dashboard lấy từ heartbeat.
             conn.execute(
+                "UPDATE device_heartbeats SET quota_used_sec = 0 WHERE device_id = ?",
+                (device_id,),
+            )
+            # Xóa lịch sử lệnh, chỉ giữ lệnh khóa/mở gần nhất làm trạng thái hiện tại.
+            conn.execute(
+                """
+                DELETE FROM device_commands
+                WHERE device_id = ? AND id NOT IN (
+                    SELECT id FROM device_commands
+                    WHERE device_id = ? AND command IN ('lock', 'unlock', 'add_time')
+                    ORDER BY id DESC LIMIT 1
+                )
+                """,
+                (device_id, device_id),
+            )
+            cur = conn.execute(
                 """
                 INSERT INTO device_commands (device_id, command, payload, created_at)
                 VALUES (?, 'wipe_local_data', '{}', ?)
                 """,
-                (dev["device_id"], now_iso),
+                (device_id, now_iso),
             )
+            wipe_commands.append((device_id, cur.lastrowid))
 
-    for dev in device_rows:
+    for device_id, command_id in wipe_commands:
+        # Có id thì Agent mới xác nhận (ack) được lệnh.
         await ws_manager.send_command(
-            dev["device_id"],
-            {"command": "wipe_local_data", "payload": {}},
+            device_id,
+            {"id": command_id, "command": "wipe_local_data", "payload": {}, "created_at": now_iso},
         )
 
     client_ip = request.client.host if request.client else ""
