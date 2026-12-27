@@ -41,6 +41,7 @@ def test_local_ipc_status_notifications_and_child_requests(tmp_path, monkeypatch
 
         # Trigger a blocked domain & app -> Tray UI polls explanation notices (NT4)
         agent._on_dns_event("blocked_domain", "sim-restricted-01.example")
+        agent._dns_event_queue.join()
         agent._on_monitor_event("blocked_app", "game.exe", 0)
         notices = client.pop_notifications()
         assert len(notices) == 2
