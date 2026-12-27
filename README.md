@@ -556,6 +556,8 @@ Các hướng phát triển tiếp theo:
 
 **Tên dự án:** OpenGuard Kids.
 
+**Lớp:** `25CTT1`.
+
 **Nhóm sinh viên thực hiện:**
 - Dương Tấn An — MSSV: `25120014`
 - Nguyễn Thành An — MSSV: `25120015`
