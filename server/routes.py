@@ -1236,7 +1236,7 @@ async def get_reports_summary(
     requests = [safe_db_value(dict(r)) for r in requests]
     weekly_map = {r["stat_date"]: dict(r) for r in weekly_rows}
 
-    today_total_sec = 0
+    today_total_sec = int((weekly_map.get(today_str) or {}).get("total_sec") or 0)
     if heartbeat and heartbeat["updated_at"]:
         try:
             heartbeat_time = datetime.fromisoformat(
@@ -1254,7 +1254,7 @@ async def get_reports_summary(
 
             if heartbeat_date == today_str:
                 today_total_sec = max(
-                    0,
+                    today_total_sec,
                     int(heartbeat["quota_used_sec"] or 0),
                 )
 
