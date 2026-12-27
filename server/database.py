@@ -132,6 +132,7 @@ def init_db():
                 weekend_limit_minutes INTEGER NOT NULL DEFAULT 120,
                 blocked_apps TEXT NOT NULL DEFAULT '[]',
                 blocked_domains TEXT NOT NULL DEFAULT '[]',
+                allowed_domains TEXT NOT NULL DEFAULT '[]',
                 schedule TEXT NOT NULL DEFAULT '[]',
                 policy_id TEXT NOT NULL DEFAULT 'default',
                 policy_version INTEGER NOT NULL DEFAULT 1,
@@ -148,6 +149,7 @@ def init_db():
         policy_migrations = {
             "weekend_limit_minutes": "INTEGER NOT NULL DEFAULT 120",
             "blocked_domains": "TEXT NOT NULL DEFAULT '[]'",
+            "allowed_domains": "TEXT NOT NULL DEFAULT '[]'",
             "schedule": "TEXT NOT NULL DEFAULT '[]'",
             "policy_version": "INTEGER NOT NULL DEFAULT 1",
             "signature": "TEXT NOT NULL DEFAULT ''",

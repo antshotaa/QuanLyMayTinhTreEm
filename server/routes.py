@@ -304,7 +304,11 @@ def normalize_policy_domain(value: str) -> str | None:
         return None
 
 
-def browser_test_domain_is_blocked(domain: str, blocked_domains: list[str]) -> bool:
+def browser_test_domain_is_blocked(
+    domain: str,
+    blocked_domains: list[str],
+    allowed_domains: list[str] | None = None,
+) -> bool:
     """Use the same explicit-domain and default age-category rules as the Agent."""
     host = domain.lower().rstrip(".")
     if host == "edu.vn" or host.endswith(".edu.vn"):
@@ -318,10 +322,18 @@ def browser_test_domain_is_blocked(domain: str, blocked_domains: list[str]) -> b
     if any(host == allowed or host.endswith(f".{allowed}") for allowed in always_allowed):
         return False
 
-    for entry in blocked_domains:
-        blocked = normalize_policy_domain(entry)
-        if blocked and (host == blocked or host.endswith(f".{blocked}")):
-            return True
+    def longest_match(entries: list[str]) -> int:
+        rules = (normalize_policy_domain(entry) for entry in entries)
+        return max(
+            (len(r) for r in rules if r and (host == r or host.endswith(f".{r}"))),
+            default=0,
+        )
+
+    blocked_len = longest_match(blocked_domains)
+    if longest_match(allowed_domains or []) > blocked_len:
+        return False
+    if blocked_len:
+        return True
 
     # PolicyPayload currently has no custom blocked_categories field. The Agent
     # applies DomainClassifier.default_age_6_11_blocked when it is absent, so
@@ -446,7 +458,9 @@ async def check_browser_test_domain(
 
     domain = normalize_browser_test_domain(body.domain)
     device_id, policy = get_browser_test_device_and_policy(child_id)
-    blocked = browser_test_domain_is_blocked(domain, policy.blocked_domains)
+    blocked = browser_test_domain_is_blocked(
+        domain, policy.blocked_domains, policy.allowed_domains
+    )
     if blocked:
         event = Event(
             ts=datetime.now(timezone.utc),
@@ -483,7 +497,9 @@ async def record_browser_test_visit(
 
     domain = normalize_browser_test_domain(body.domain)
     device_id, policy = get_browser_test_device_and_policy(child_id)
-    if browser_test_domain_is_blocked(domain, policy.blocked_domains):
+    if browser_test_domain_is_blocked(
+        domain, policy.blocked_domains, policy.allowed_domains
+    ):
         raise HTTPException(
             status_code=403,
             detail="Website này đang bị phụ huynh chặn; không thể ghi nhận là lượt truy cập được phép.",
@@ -522,7 +538,9 @@ async def record_browser_test_blocked(
 
     domain = normalize_browser_test_domain(body.domain)
     device_id, policy = get_browser_test_device_and_policy(child_id)
-    if not browser_test_domain_is_blocked(domain, policy.blocked_domains):
+    if not browser_test_domain_is_blocked(
+        domain, policy.blocked_domains, policy.allowed_domains
+    ):
         raise HTTPException(400, "Tên miền này không nằm trong danh sách bị chặn.")
 
     event = Event(
@@ -1315,6 +1333,37 @@ async def export_weekly_csv(
     )
 
 
+def domain_from_child_report(value: str) -> str | None:
+    """Lấy tên miền từ nội dung trẻ nhập; None nếu đó không phải tên miền."""
+    host = normalize_policy_domain(value)
+    if not host:
+        return None
+    host = host.removeprefix("www.")
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if not re.fullmatch(rf"(?:{label}\.)+(?:[a-z]{{2,}}|xn--[a-z0-9-]+)", host):
+        return None
+    if host.endswith(".exe"):
+        return None
+    return host
+
+
+def allow_domain_for_device(device_id: str, domain: str):
+    """Bỏ domain khỏi danh sách chặn và thêm vào danh sách ngoại lệ."""
+    old_policy = get_policy(device_id)
+    if old_policy is None:
+        raise HTTPException(404, "Thiết bị chưa có chính sách quản lý.")
+
+    def covered(entry: str) -> bool:
+        rule = normalize_policy_domain(entry)
+        return bool(rule) and (rule == domain or rule.endswith(f".{domain}"))
+
+    data = old_policy.model_dump(include=set(PolicyPayload.model_fields))
+    data["blocked_domains"] = [d for d in data["blocked_domains"] if not covered(d)]
+    if domain not in data["allowed_domains"]:
+        data["allowed_domains"] = data["allowed_domains"] + [domain]
+    return old_policy, save_policy(device_id, PolicyPayload(**data))
+
+
 class UnlockDecisionRequest(BaseModel):
     decision: Literal["Approved", "Rejected"]
     minutes: int = Field(default=15, ge=1, le=240)
@@ -1337,16 +1386,35 @@ async def decide_unlock_request(
 
     device_id = row["device_id"]
     check_device_owner(device_id, current_user)
+
+    request_type = row["request_type"] if "request_type" in row.keys() else "extra_time"
+    reason = str(row["reason"])
+    # Legacy rows created by older Agents encoded false-block reports in the reason.
+    if reason.startswith("false_block:"):
+        request_type = "false_block"
+        reason = reason.split(":", 1)[1]
+
+    client_ip = request.client.host if request.client else ""
+    unblocked_domain = None
+    if body.decision == "Approved" and request_type == "false_block":
+        unblocked_domain = domain_from_child_report(reason)
+        if unblocked_domain:
+            old_policy, saved = allow_domain_for_device(device_id, unblocked_domain)
+            record_audit_log(
+                actor_id=current_user,
+                actor_role="parent",
+                action="policy_update",
+                target_id=device_id,
+                ip_address=client_ip,
+                old_value=old_policy.model_dump_json(),
+                new_value=saved.model_dump_json(),
+            )
+
     with get_connection() as conn:
         conn.execute(
             "UPDATE unlock_requests SET status = ? WHERE id = ?",
             (body.decision, request_id),
         )
-
-    request_type = row["request_type"] if "request_type" in row.keys() else "extra_time"
-    # Legacy rows created by older Agents encoded false-block reports in the reason.
-    if str(row["reason"]).startswith("false_block:"):
-        request_type = "false_block"
 
     if body.decision == "Approved" and request_type == "extra_time":
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -1365,7 +1433,6 @@ async def decide_unlock_request(
             {"id": cmd_id, "command": "add_time", "payload": payload, "created_at": now_iso},
         )
 
-    client_ip = request.client.host if request.client else ""
     record_audit_log(
         actor_id=current_user,
         actor_role="parent",
@@ -1374,7 +1441,12 @@ async def decide_unlock_request(
         ip_address=client_ip,
         new_value=json.dumps({"request_id": request_id, "decision": body.decision}),
     )
-    return {"id": request_id, "status": body.decision, "request_type": request_type}
+    return {
+        "id": request_id,
+        "status": body.decision,
+        "request_type": request_type,
+        "unblocked_domain": unblocked_domain,
+    }
 
 
 @router.delete("/children/{child_id}/data")

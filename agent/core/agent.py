@@ -22,6 +22,11 @@ from agent.network.windows_dns import WindowsDNSManager, WindowsDNSConfiguration
 from agent.storage.local_store import init_db
 
 
+# Một trang web có thể gửi hàng chục truy vấn DNS tới cùng một miền bị chặn.
+BLOCK_POPUP_COOLDOWN_SEC = 300
+BLOCK_EVENT_COOLDOWN_SEC = 60
+
+
 class OpenGuardAgent:
     """Main agent coordinator connecting policy, monitoring, DNS proxy, IPC, and server sync."""
 
@@ -48,6 +53,8 @@ class OpenGuardAgent:
         self._processed_command_set: set[str] = set()
         self._schedule_locked: bool = False
         self._policy_sync_ok = False
+        self._blocked_popup_at: dict[str, float] = {}
+        self._blocked_event_at: dict[str, float] = {}
 
         self.dns_proxy = LocalDNSProxy(
             listen_port=dns_port,
@@ -206,15 +213,36 @@ class OpenGuardAgent:
             self.domain_usage.record(subject)
 
         elif event_type == "blocked_domain":
-            self._push_notification(
-                kind="blocked_domain",
-                title="Trang web tạm thời bị chặn",
-                subject=subject,
-                reason="Tên miền thuộc danh sách hoặc nhóm nội dung hạn chế theo độ tuổi.",
-                rule_owner="Phụ huynh",
-            )
+            now = time.monotonic()
+            if self._cooldown_passed(
+                self._blocked_popup_at, subject, now, BLOCK_POPUP_COOLDOWN_SEC
+            ):
+                self._push_notification(
+                    kind="blocked_domain",
+                    title="Trang web tạm thời bị chặn",
+                    subject=subject,
+                    reason=(
+                        "Tên miền thuộc danh sách hoặc nhóm nội dung hạn chế theo độ tuổi. "
+                        "Có thể trang em đang xem hoặc Windows tự kết nối tới miền này."
+                    ),
+                    rule_owner="Phụ huynh",
+                )
+            if not self._cooldown_passed(
+                self._blocked_event_at, subject, now, BLOCK_EVENT_COOLDOWN_SEC
+            ):
+                return
 
         self._emit_event(event_type, subject, 0)
+
+    @staticmethod
+    def _cooldown_passed(
+        seen: dict[str, float], key: str, now: float, cooldown: float
+    ) -> bool:
+        last = seen.get(key)
+        if last is not None and now - last < cooldown:
+            return False
+        seen[key] = now
+        return True
 
     def _on_monitor_event(self, event_type: str, subject: str, duration_sec: int):
         if event_type == "blocked_app":
@@ -299,6 +327,8 @@ class OpenGuardAgent:
 
                 # Xác minh HMAC và cập nhật cache + các module
                 self.enforcer.apply_policy(policy, verify=True)
+                # Luật có thể vừa đổi: cho phép thông báo lại ngay.
+                self._blocked_popup_at.clear()
                 schedule = policy.get("schedule") or []
                 all_allowed = (
                     isinstance(schedule, list)

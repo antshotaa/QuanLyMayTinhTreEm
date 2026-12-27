@@ -22,6 +22,7 @@ class PolicyPayload(BaseModel):
     weekend_limit_minutes: int | None = None
     blocked_apps: list[str] = Field(default_factory=list)
     blocked_domains: list[str] = Field(default_factory=list)
+    allowed_domains: list[str] = Field(default_factory=list)
     schedule: list[list[int]] = Field(default_factory=list)
 
 
@@ -42,18 +43,23 @@ def sign_policy_data(
     blocked_domains: list[str],
     schedule: list[list[int]],
     updated_at: str,
+    allowed_domains: list[str] | None = None,
 ) -> str:
+    data = {
+        "device_id": device_id,
+        "policy_version": policy_version,
+        "daily_limit_minutes": daily_limit_minutes,
+        "weekend_limit_minutes": weekend_limit_minutes,
+        "blocked_apps": blocked_apps,
+        "blocked_domains": blocked_domains,
+        "schedule": schedule,
+        "updated_at": updated_at,
+    }
+    # Chỉ ký khi có dữ liệu, để chữ ký của chính sách cũ vẫn hợp lệ.
+    if allowed_domains:
+        data["allowed_domains"] = allowed_domains
     canonical = json.dumps(
-        {
-            "device_id": device_id,
-            "policy_version": policy_version,
-            "daily_limit_minutes": daily_limit_minutes,
-            "weekend_limit_minutes": weekend_limit_minutes,
-            "blocked_apps": blocked_apps,
-            "blocked_domains": blocked_domains,
-            "schedule": schedule,
-            "updated_at": updated_at,
-        },
+        data,
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -70,6 +76,7 @@ def verify_policy_signature(policy: PolicyResponse) -> bool:
         blocked_domains=policy.blocked_domains,
         schedule=policy.schedule,
         updated_at=policy.updated_at,
+        allowed_domains=policy.allowed_domains,
     )
     return hmac.compare_digest(expected, policy.signature)
 
@@ -83,6 +90,7 @@ def save_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
     )
     blocked_apps_json = json.dumps(policy.blocked_apps)
     blocked_domains_json = json.dumps(policy.blocked_domains)
+    allowed_domains_json = json.dumps(policy.allowed_domains)
     schedule_json = json.dumps(policy.schedule)
 
     with get_connection() as conn:
@@ -100,20 +108,22 @@ def save_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
             blocked_domains=policy.blocked_domains,
             schedule=policy.schedule,
             updated_at=updated_at_time,
+            allowed_domains=policy.allowed_domains,
         )
         conn.execute(
             """
             INSERT INTO policy (
                 device_id, daily_limit_minutes, weekend_limit_minutes,
-                blocked_apps, blocked_domains, schedule,
+                blocked_apps, blocked_domains, allowed_domains, schedule,
                 policy_version, signature, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (device_id) DO UPDATE SET
                 daily_limit_minutes = excluded.daily_limit_minutes,
                 weekend_limit_minutes = excluded.weekend_limit_minutes,
                 blocked_apps = excluded.blocked_apps,
                 blocked_domains = excluded.blocked_domains,
+                allowed_domains = excluded.allowed_domains,
                 schedule = excluded.schedule,
                 policy_version = excluded.policy_version,
                 signature = excluded.signature,
@@ -125,6 +135,7 @@ def save_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
                 weekend_limit,
                 blocked_apps_json,
                 blocked_domains_json,
+                allowed_domains_json,
                 schedule_json,
                 next_version,
                 signature,
@@ -138,6 +149,7 @@ def save_policy(device_id: str, policy: PolicyPayload) -> PolicyResponse:
         weekend_limit_minutes=weekend_limit,
         blocked_apps=policy.blocked_apps,
         blocked_domains=policy.blocked_domains,
+        allowed_domains=policy.allowed_domains,
         schedule=policy.schedule,
         policy_version=next_version,
         signature=signature,
@@ -159,6 +171,7 @@ def get_policy(device_id: str) -> PolicyResponse | None:
         weekend_limit_minutes=row["weekend_limit_minutes"],
         blocked_apps=json.loads(row["blocked_apps"]),
         blocked_domains=json.loads(row["blocked_domains"]),
+        allowed_domains=json.loads(row["allowed_domains"]),
         schedule=json.loads(row["schedule"]),
         policy_version=row["policy_version"],
         signature=row["signature"],

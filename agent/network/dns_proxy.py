@@ -1,6 +1,7 @@
 import socket
 import struct
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 from urllib.parse import urlsplit
 import ipaddress
@@ -14,6 +15,11 @@ PERMANENT_ALLOWLIST = {
     "tongdai111.vn",
     "moet.gov.vn",
 }
+
+# Số truy vấn UDP được xử lý song song trên mỗi listener.
+UDP_WORKERS = 32
+# Ngắn để còn kịp thử resolver dự phòng trước khi Windows bỏ cuộc.
+UPSTREAM_TIMEOUT_SEC = 2.0
 
 DOH_CANARY_DOMAINS = {
     "use-application-dns.net",
@@ -203,6 +209,7 @@ class LocalDNSProxy:
         self.classifier = classifier or DomainClassifier()
         self.block_doh = block_doh
         self._blocked_domains: set[str] = set()
+        self._allowed_domains: set[str] = set()
         self._blocked_categories: set[str] = set(blocked_categories or set())
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -229,6 +236,15 @@ class LocalDNSProxy:
     def update_blocked_domains(self, domains: list[str]):
         with self._lock:
             self._blocked_domains = {
+                normalized
+                for item in domains
+                if (normalized := self._normalize_blocked_domain(item))
+            }
+
+    def update_allowed_domains(self, domains: list[str]):
+        """Ngoại lệ do phụ huynh cho phép, kể cả khi thuộc nhóm bị chặn."""
+        with self._lock:
+            self._allowed_domains = {
                 normalized
                 for item in domains
                 if (normalized := self._normalize_blocked_domain(item))
@@ -264,11 +280,22 @@ class LocalDNSProxy:
         with self._lock:
             blocked_domains = set(self._blocked_domains)
             blocked_categories = set(self._blocked_categories)
+            allowed_domains = set(self._allowed_domains)
 
-        for blocked in blocked_domains:
-            if d == blocked or d.endswith(f".{blocked}"):
-                print(f"[DNS] BLOCKED: explicit policy | {d}")
-                return True
+        def longest_match(rules: set[str]) -> int:
+            return max(
+                (len(r) for r in rules if d == r or d.endswith(f".{r}")),
+                default=0,
+            )
+
+        blocked_len = longest_match(blocked_domains)
+        # Quy tắc cụ thể hơn thắng; trùng nhau thì ưu tiên chặn.
+        if longest_match(allowed_domains) > blocked_len:
+            return False
+
+        if blocked_len:
+            print(f"[DNS] BLOCKED: explicit policy | {d}")
+            return True
 
         if blocked_categories:
             category = self.classifier.classify(d)
@@ -373,28 +400,49 @@ class LocalDNSProxy:
         return bytes(chunks)
     
     def _serve_udp_loop(self, sock: socket.socket):
-        while not self._stop_event.is_set():
-            try:
-                data, addr = sock.recvfrom(65535)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-
-            try:
-                reply = self.handle_query(data)
-                if reply:
-                    sock.sendto(reply, addr)
-
-            except Exception as exc:
-                print(f"[DNS] Query error: {exc}")
-
+        # Xử lý song song: một upstream chậm không được chặn các truy vấn khác.
+        pool = ThreadPoolExecutor(
+            max_workers=UDP_WORKERS,
+            thread_name_prefix="ogk-dns-query",
+        )
+        try:
+            while not self._stop_event.is_set():
                 try:
-                    reply = build_servfail_response(data)
-                    if reply:
-                        sock.sendto(reply, addr)
-                except OSError:
-                    pass
+                    data, addr = sock.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                except ConnectionResetError:
+                    # Windows báo WSAECONNRESET (10054) ở recvfrom khi phản hồi
+                    # trước đó gửi tới một cổng client đã đóng. Socket vẫn dùng
+                    # được, tuyệt đối không thoát vòng lặp.
+                    print("[DNS] Ignored WSAECONNRESET (10054) on UDP listener")
+                    continue
+                except OSError as exc:
+                    if self._stop_event.is_set() or sock.fileno() < 0:
+                        break
+                    print(f"[DNS] UDP receive error, still listening: {exc}")
+                    self._stop_event.wait(0.1)
+                    continue
+
+                pool.submit(self._answer_udp, sock, data, addr)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _answer_udp(self, sock: socket.socket, data: bytes, addr):
+        try:
+            reply = self.handle_query(data)
+        except Exception as exc:
+            print(f"[DNS] Query error: {exc}")
+            reply = build_servfail_response(data)
+
+        if not reply:
+            return
+
+        try:
+            sock.sendto(reply, addr)
+        except OSError as exc:
+            if not self._stop_event.is_set():
+                print(f"[DNS] UDP send error: {exc}")
 
     def _serve_tcp_loop(self, listener: socket.socket):
         while not self._stop_event.is_set():
@@ -402,8 +450,12 @@ class LocalDNSProxy:
                 connection, _addr = listener.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError as exc:
+                if self._stop_event.is_set() or listener.fileno() < 0:
+                    break
+                print(f"[DNS] TCP accept error, still listening: {exc}")
+                self._stop_event.wait(0.1)
+                continue
 
             threading.Thread(
                 target=self._handle_tcp_connection,
@@ -435,7 +487,7 @@ class LocalDNSProxy:
                     break
 
                 try:
-                    reply = self.handle_query(query)
+                    reply = self.handle_query(query, client_is_tcp=True)
 
                     if not reply:
                         reply = build_servfail_response(query)
@@ -460,13 +512,15 @@ class LocalDNSProxy:
             except OSError:
                 pass
 
-    def handle_query(self, packet: bytes) -> bytes:
+    def handle_query(self, packet: bytes, client_is_tcp: bool = False) -> bytes:
         domain, qtype, _ = parse_dns_qname(packet)
         sld = extract_second_level_domain(domain)
 
         if self.is_blocked(domain):
             print(f"[DNS] BLOCKED: {domain} | qtype={qtype}")
-            self._emit_event("blocked_domain", sld)
+            # Canary DoH do trình duyệt/hệ điều hành tự hỏi, không báo cho trẻ.
+            if domain not in DOH_CANARY_DOMAINS:
+                self._emit_event("blocked_domain", sld)
             return build_nxdomain_response(packet)
 
         self._emit_event("domain_query", sld)
@@ -480,16 +534,18 @@ class LocalDNSProxy:
                     target = SAFESEARCH_CNAME_MAP[domain]
                     tx_id = int.from_bytes(packet[:2], "big")
                     upstream_query = build_a_query(target, tx_id)
-                    upstream_response = self._forward_upstream(upstream_query)
+                    upstream_response = self._forward_upstream(
+                        upstream_query, client_is_tcp=True
+                    )
                     ipv4 = parse_a_answer(upstream_response, tx_id)
                     if ipv4:
                         return build_a_record_response(packet, ipv4)
                 except OSError:
                     pass
 
-        return self._forward_upstream(packet)
+        return self._forward_upstream(packet, client_is_tcp=client_is_tcp)
 
-    def _forward_upstream(self, packet: bytes) -> bytes:
+    def _forward_upstream(self, packet: bytes, client_is_tcp: bool = False) -> bytes:
         """Forward DNS, validate response và retry resolver khi lỗi."""
         if len(packet) < 12:
             raise OSError("DNS query không hợp lệ.")
@@ -503,7 +559,7 @@ class LocalDNSProxy:
                     socket.AF_INET,
                     socket.SOCK_DGRAM,
                 ) as upstream:
-                    upstream.settimeout(3.0)
+                    upstream.settimeout(UPSTREAM_TIMEOUT_SEC)
                     upstream.connect(server)
                     upstream.send(packet)
                     response = upstream.recv(65535)
@@ -530,8 +586,9 @@ class LocalDNSProxy:
                         f"DNS server trả về RCODE={rcode}."
                     )
 
-                # Nếu response bị cắt, thử lại bằng TCP.
-                if flags & 0x0200:
+                # Client UDP: giữ nguyên cờ TC để client tự hỏi lại bằng TCP.
+                # Chỉ lấy bản đầy đủ qua TCP khi client đang dùng TCP.
+                if flags & 0x0200 and client_is_tcp:
                     with socket.create_connection(
                         server,
                         timeout=3.0,

@@ -45,17 +45,21 @@ class PolicyEnforcer:
         sig = policy.get("signature", "")
         if not sig:
             return False
+        data = {
+            "device_id": policy.get("device_id", ""),
+            "policy_version": policy.get("policy_version", 1),
+            "daily_limit_minutes": policy.get("daily_limit_minutes", 120),
+            "weekend_limit_minutes": policy.get("weekend_limit_minutes", 120),
+            "blocked_apps": policy.get("blocked_apps", []),
+            "blocked_domains": policy.get("blocked_domains", []),
+            "schedule": policy.get("schedule", []),
+            "updated_at": policy.get("updated_at", ""),
+        }
+        # Chỉ ký khi có dữ liệu, để chữ ký của chính sách cũ vẫn hợp lệ.
+        if policy.get("allowed_domains"):
+            data["allowed_domains"] = policy["allowed_domains"]
         canonical = json.dumps(
-            {
-                "device_id": policy.get("device_id", ""),
-                "policy_version": policy.get("policy_version", 1),
-                "daily_limit_minutes": policy.get("daily_limit_minutes", 120),
-                "weekend_limit_minutes": policy.get("weekend_limit_minutes", 120),
-                "blocked_apps": policy.get("blocked_apps", []),
-                "blocked_domains": policy.get("blocked_domains", []),
-                "schedule": policy.get("schedule", []),
-                "updated_at": policy.get("updated_at", ""),
-            },
+            data,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -185,6 +189,7 @@ class PolicyEnforcer:
         self.current_policy = policy
         self.current_version = int(policy.get("policy_version", 1))
         self.dns_proxy.update_blocked_domains(policy.get("blocked_domains", []))
+        self.dns_proxy.update_allowed_domains(policy.get("allowed_domains", []))
         blocked_categories = policy.get("blocked_categories")
         if blocked_categories is not None:
             self.dns_proxy.update_blocked_categories(blocked_categories)
