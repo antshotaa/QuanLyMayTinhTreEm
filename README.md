@@ -87,7 +87,7 @@ Phụ huynh có thể cấu hình:
 - Hạn mức sử dụng máy tính ngày thường.
 - Hạn mức sử dụng cuối tuần.
 - Danh sách ứng dụng bị chặn.
-- Danh sách tên miền bị chặn.
+- Danh sách tên miền bị chặn (`blocked_domains`) và tên miền được phép (`allowed_domains`).
 - Lịch sử dụng theo tuần với độ phân giải 30 phút.
 - Chính sách được đánh số phiên bản và bảo vệ bằng HMAC.
 
@@ -98,8 +98,10 @@ Hệ thống hỗ trợ ghi nhận các loại sự kiện:
 - `app_start`
 - `app_stop`
 - `domain_query`
+- `domain_usage`
 - `blocked_app`
 - `blocked_domain`
+- `false_block_report`
 - `quota_warning`
 - `locked`
 - `unlock_request`
@@ -170,18 +172,30 @@ QuanLyMayTinhTreEm/
 ├── agent/
 │   ├── api/
 │   │   ├── client.py
-│   │   └── command_listener.py
+│   │   ├── command_listener.py
+│   │   └── crypto.py
 │   ├── core/
 │   │   ├── agent.py
 │   │   └── windows_service.py
 │   ├── enforcement/
-│   │   ├── policy_enforcer.py
-│   │   └── dns_proxy.py
-│   ├── security/
-│   │   └── crypto.py
+│   │   └── policy_enforcer.py
+│   ├── monitor/
+│   │   ├── process_monitor.py
+│   │   ├── usage_tracker.py
+│   │   └── windows_platform.py
+│   ├── network/
+│   │   ├── dns_proxy.py
+│   │   ├── domain_categories.json
+│   │   ├── domain_classifier.py
+│   │   ├── domain_usage.py
+│   │   └── windows_dns.py
 │   ├── storage/
 │   │   └── local_store.py
 │   ├── ui/
+│   │   └── tray_app.py
+│   ├── config.py
+│   ├── ipc.py
+│   ├── main.py
 │   └── requirements.txt
 │
 ├── server/
@@ -205,14 +219,18 @@ QuanLyMayTinhTreEm/
 │   ├── test_event.py
 │   ├── test_policy.py
 │   ├── test_enroll.py
+│   ├── test_dns_classifier.py
+│   ├── test_dashboard_security.py
+│   ├── test_agent_tray_and_enforcement.py
 │   ├── test_integration.py
-│   └── ...
+│   └── test_domains_dataset.json
 │
 ├── docs/
 │   ├── BaoCao.docx
 │   ├── BaoCaoKyThuatMang.pdf
 │   ├── PRIVACY.md
-│   └── THREATMODEL.md
+│   ├── THREATMODEL.md
+│   └── AI_USAGE.md
 │
 ├── README.md
 └── .gitignore
@@ -286,7 +304,11 @@ Lệnh này tạo dữ liệu mẫu và tài khoản demo theo cấu hình seed 
 
 ### Bước 5. Khởi chạy FastAPI
 
+Đặt biến môi trường cùng khóa HMAC với Agent (nếu chạy thử nghiệm cục bộ):
+
 ```powershell
+$env:OGK_ENV = "dev"
+$env:OGK_POLICY_SECRET = "openguard-dev-policy-secret-2026"
 uvicorn server.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
@@ -315,60 +337,73 @@ API Documentation:
 ```text
 http://127.0.0.1:8000/docs
 ```
-8.1. Cài đặt và chạy OGK-Agent trên Windows
 
-Chạy trên PowerShell với quyền Administrator (từ thư mục gốc dự án sau khi đã kích hoạt .venv và cài agent/requirements.txt):
+### 8.1. Cài đặt và chạy OGK-Agent trên Windows
 
-Bước 1. Cấu hình biến môi trường
+Chạy trên **PowerShell với quyền Administrator** (từ thư mục gốc dự án sau khi đã kích hoạt `.venv` và cài `agent/requirements.txt`):
 
+#### Bước 1. Cấu hình biến môi trường
+
+Đặt `OGK_POLICY_SECRET` **trùng khớp hoàn toàn** với cửa sổ đang chạy Server:
+
+```powershell
 $env:OGK_ENV = "dev"
-$env:OGK_POLICY_SECRET = "<cùng khóa với Server>"
+$env:OGK_POLICY_SECRET = "openguard-dev-policy-secret-2026"
+```
 
+> **Lưu ý:** Trên Windows đã cài `pywin32`, Agent tự bảo vệ khóa cục bộ bằng DPAPI. Nếu chạy trên môi trường không dùng DPAPI, đặt thêm khóa 32-byte dạng base64url:
+> ```powershell
+> $env:OGK_AGENT_ENCRYPTION_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+> ```
 
-Bước 2. Ghép đôi thiết bị với Server
+#### Bước 2. Ghép đôi thiết bị với Server
 
 Mở Dashboard phụ huynh → tạo hồ sơ trẻ → bấm tạo mã ghép đôi 8 ký tự (hạn 10 phút).
 
 Chạy Agent ở chế độ giao diện người dùng (hiển thị khay hệ thống):
 
+```powershell
 python -m agent.main
+```
 
+#### Bước 3. Cài đặt chạy như Windows Service (`LocalSystem`)
 
-Bước 3. Cài đặt chạy như Windows Service (LocalSystem)
-
+```powershell
 python -m agent.core.windows_service install
 python -m agent.core.windows_service start
-
+```
 
 Để kiểm tra, dừng hoặc gỡ dịch vụ:
 
+```powershell
 python -m agent.core.windows_service stop
 python -m agent.core.windows_service remove
+```
 
+#### Bước 4. Trỏ DNS Windows về Proxy cục bộ `127.0.0.1`
 
-Bước 4. Trỏ DNS Windows về Proxy cục bộ 127.0.0.1
+Để DNS Proxy của Agent lọc tên miền và cưỡng chế SafeSearch (bao gồm `google.com.vn` và chặn lọt truy vấn IPv6 `AAAA`), mở PowerShell (Administrator) và đặt DNS cho card mạng đang dùng (thay `"Wi-Fi"` bằng tên card mạng thực tế từ lệnh `Get-NetAdapter`):
 
-Để DNS Proxy của Agent lọc tên miền và cưỡng chế SafeSearch (bao gồm google.com.vn và chặn lọt truy vấn IPv6 AAAA), mở PowerShell (Administrator) và đặt DNS cho card mạng đang dùng (thay "Wi-Fi" bằng tên card mạng thực tế từ lệnh Get-NetAdapter):
-
+```powershell
 Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses ("127.0.0.1")
 ipconfig /flushdns
-
+```
 
 Khi ngừng thử nghiệm, khôi phục về DNS tự động (DHCP):
 
+```powershell
 Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ResetServerAddresses
 ipconfig /flushdns
-
-
+```
 
 ## 9. Tài khoản demo
 
-Sau khi chạy seed thành công:
+Sau khi chạy `python -m server.seed` thành công:
 
 | Vai trò | Username | Password |
 |---|---|---|
-| Phụ huynh | `parent_demo` | `OpenGuardDemo2026!` |
-| Trẻ | `child_demo` | `ChildViewDemo2026!` |
+| Phụ huynh | `parent_demo` | `ParentDemo1` |
+| Trẻ | `child_demo` | `ChildDemo1` |
 
 Các tài khoản trên chỉ dùng cho mục đích kiểm thử. Không sử dụng mật khẩu demo khi triển khai thực tế.
 
@@ -403,6 +438,7 @@ Dự án sử dụng Pytest để kiểm thử các module và luồng hoạt đ
 Chạy toàn bộ test:
 
 ```powershell
+$env:OGK_AGENT_ENCRYPTION_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 python -m pytest -v
 ```
 
